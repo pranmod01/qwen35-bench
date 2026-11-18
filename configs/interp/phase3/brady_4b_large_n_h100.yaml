@@ -1,0 +1,21 @@
+# Phase 3, the top of the 4B Brady grids: the cells whose prompts (~100k-160k tokens) need more than a 48 GB card
+# (recognition n=2000 peaked at 43.8 GB and ran out of memory on a 44.5 GB A6000). Run on an H100.
+#
+#     sbatch --job-name=interp_p3_large_h100 --time=12:00:00 --gres=gpu:h100:1 --mem=64G scripts/interp.sbatch interp.phase2_3.run_patch configs/interp/phase3/brady_4b_large_n_h100.yaml
+
+run_name: phase3_brady_4b
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b
+  model_id: Qwen/Qwen3.5-4B
+  device_map: cuda
+
+tasks:
+  - {task: afc_recognition, dataset: Brady2008, n_images: [2399], n_trials: 50}
+  - {task: serial_order, dataset: Brady2008, n_images: [2000, 2400], n_trials: 50}
+  - {task: paired_associates, dataset: Brady2008, n_images: [1500, 1637], n_trials: 50}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]   # as the other Phase 3 configs
+directions: [clean_to_corrupt, corrupt_to_clean]

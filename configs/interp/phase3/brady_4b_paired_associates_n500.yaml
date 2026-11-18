@@ -1,0 +1,17 @@
+# PAM n=500 on its own, rerun after the counterfactual-pool fallback (interp/pairs.py, 2026-11-18); n=1637 still has an
+# unbuildable trial and is left out until that is decided. Same run_name, so the cell lands beside the others.
+
+run_name: phase3_brady_4b
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b
+  model_id: Qwen/Qwen3.5-4B
+  device_map: cuda
+
+tasks:
+  - {task: paired_associates, dataset: Brady2008, n_images: [500], n_trials: 50}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]   # heads_by_layer dropped for now: add back for cells worth localising further
+directions: [clean_to_corrupt, corrupt_to_clean]

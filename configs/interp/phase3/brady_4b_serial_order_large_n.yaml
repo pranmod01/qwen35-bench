@@ -1,0 +1,18 @@
+# Phase 3, serial order past chance onset on the 4B Brady grid, sizes that fit a 48 GB card (n=500 peaked at 17.9 GB).
+#
+#     sbatch --job-name=interp_p3_serial_large --time=08:00:00 scripts/interp.sbatch interp.phase2_3.run_patch configs/interp/phase3/brady_4b_serial_order_large_n.yaml
+
+run_name: phase3_brady_4b
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b
+  model_id: Qwen/Qwen3.5-4B
+  device_map: cuda
+
+tasks:
+  - {task: serial_order, dataset: Brady2008, n_images: [1000, 1500], n_trials: 50}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]   # as the other Phase 3 configs
+directions: [clean_to_corrupt, corrupt_to_clean]
