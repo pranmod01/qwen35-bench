@@ -15,6 +15,7 @@ Two sources:
    -> position_by_length_<task>.png: the same bins with the list sizes split into three tiers (short, mid,
       long; sizes in order, near-equal thirds), one figure per task, so a position effect that only appears on
       long lists is not averaged away
+   -> by_size/position_<task>_<modality>.png: no pooling of sizes at all, one panel per list size, every token length
 
 2. results/recognition_position (configs/recognition_position_*.yaml), where `test_positions` pins the tested item
    to fixed fractions of the list, the same item and foil at every position under one seed.
@@ -33,7 +34,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from bench.plot import MODELS, base_model
-from bench.plot_decay import MODALITIES, RUN_DIRS, TASKS, modality
+from bench.plot_decay import MODALITIES, RUN_DIRS, TASKS, chance, modality
 from src.metrics import wilson_ci
 
 PINNED_DIR = "results/recognition_position"
@@ -288,6 +289,48 @@ def plot_by_length(cells, out):
         plt.close(fig)
 
 
+def plot_by_size(cells, out, ncols=4):
+    """One figure per task and modality, one panel per list size: position_by_length without any pooling of sizes.
+    Each bin holds ~20 trials per model, so the intervals are wide; this is for reading single sizes, not trends."""
+    centers = [(b + 0.5) / N_BINS for b in range(N_BINS)]
+    out = out / "by_size"
+    out.mkdir(exist_ok=True)
+    # Every token length on disk, not only MODALITIES' L8: unpooled panels are the place to see the others.
+    labels = dict(MODALITIES)
+    mods = sorted({k[1] for k in cells}, key=lambda m: (m.startswith("tokens"), int(m.split(":")[1]) if ":" in m else 0, m))
+    for task, _, title in TASKS:
+        for mod in mods:
+            mod_label = labels.get(mod, f"Tokens L{mod.split(':')[-1]}")
+            sizes = sorted({k[3] for k in cells if k[:2] == (task, mod)})
+            if not sizes:
+                continue
+            nrows = -(-len(sizes) // ncols)
+            cols = min(ncols, len(sizes))
+            fig, axes = plt.subplots(nrows, cols, figsize=(5.0 * cols, 2.9 * nrows), squeeze=False, sharey=True)
+            for idx, ax in enumerate(axes.flat):
+                if idx >= len(sizes):
+                    ax.set_visible(False)
+                    continue
+                n = sizes[idx]
+                for k, (model, label, color, marker) in enumerate(MODELS):
+                    bins = cells.get((task, mod, model, n))
+                    if bins:
+                        draw(ax, centers, bins, k, color, marker, label)
+                c = chance(task, n)
+                style(ax, c if c >= 0.02 else None)   # 1/n is indistinguishable from the axis past n = 50
+                ax.set_title(f"n = {n:,}", fontsize=10)
+                if idx % cols == 0:
+                    ax.set_ylabel(f"{title}\naccuracy", fontsize=9)
+                if idx + cols >= len(sizes):
+                    ax.set_xlabel("position in study list (first → last)", fontsize=9)
+            legend(fig, axes)
+            fig.suptitle(f"{title}, {mod_label}: accuracy by position of the tested item, one panel per list size"
+                         + (" (serial order: the earlier of the two items)" if task == "serial_order" else ""), fontsize=10)
+            fig.tight_layout(rect=(0, 0.04 if nrows > 1 else 0.07, 1, 0.97 if nrows > 1 else 0.93))
+            fig.savefig(out / f"position_{task}_{mod.replace(':', '_L')}.png", dpi=160)
+            plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="plots/position")
@@ -302,7 +345,9 @@ def main():
               [(*key, b + 1, c, t) for key, bins in sorted(cells.items()) for b, (c, t) in enumerate(bins)])
     plot_random(cells, out)
     plot_by_length(cells, out)
-    print(f"random-position runs: {len(cells)} cells -> {out}/position_curves.png, position_by_length_<task>.png, position_table.csv")
+    plot_by_size(cells, out)
+    print(f"random-position runs: {len(cells)} cells -> {out}/position_curves.png, position_by_length_<task>.png, "
+          f"by_size/position_<task>_<modality>.png, position_table.csv")
 
     pinned = load_pinned(args.pinned)
     if pinned:
