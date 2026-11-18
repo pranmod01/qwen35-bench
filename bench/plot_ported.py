@@ -35,6 +35,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from bench import human
 from bench.plot import MODELS, apply_axes, base_model, finish
 from bench.tasks.color_memory_eval import parse_degrees
 from src.metrics import wilson_ci
@@ -85,14 +86,16 @@ def by_model(cells, point):
     return out
 
 
-def model_figure(points_by_model, title, ylabel, chance, chance_label, ylim, out_path):
+def model_figure(points_by_model, title, ylabel, chance, chance_label, ylim, out_path, human_pts=()):
     fig, ax = plt.subplots(figsize=(10, 6.5))
     for model, label, color, marker in MODELS:
         if points_by_model.get(model):
             series(ax, points_by_model[model], color, marker, "-", label)
     ax.axhline(y=chance, color="gray", linestyle="--", alpha=0.5, linewidth=1, label=chance_label, zorder=0)
     sizes = [n for pts in points_by_model.values() for n, *_ in pts]
-    apply_axes(ax, sizes, max(sizes))
+    # Human x's widen the axis but get no tick: the color set sizes (3, 5, 20, 232, 360) crowd out ours.
+    max_x = max(sizes + [human.draw(ax, human_pts)])
+    apply_axes(ax, sizes, max_x)
     ax.set_ylim(*ylim)
     ax.set_ylabel(ylabel)
     if ylim[1] <= 1.1:            # apply_axes sets percentage ticks; LDI is a difference of rates
@@ -212,7 +215,9 @@ def assoc_by_model_figure(cells, out_path):
             if pts:
                 series(ax, pts, color, marker, "-", label, panel=True)
         ax.axhline(y=50, color="gray", linestyle="--", alpha=0.5, linewidth=1, label="Chance", zorder=0)
-        chains_axis(ax, sorted({c["n_chains"] for _, c, _ in cells}))
+        human_pts = human.points(probe)
+        human.draw(ax, human_pts, markersize=11)
+        chains_axis(ax, sorted({c["n_chains"] for _, c, _ in cells} | {x for x, *_ in human_pts}))
         ax.set_title(PROBE_TITLES[probe])
         ax.set_xlabel("Chains studied")
     axes[0][0].set_ylabel("Accuracy (%)")
@@ -260,9 +265,11 @@ def main():
 
     mst = load_cells(args.mst_color, "mst")
     model_figure(by_model(mst, mst_accuracy), "MST — Old / Similar / New (MST)\nAccuracy vs Sequence Length",
-                 "Accuracy (%)", 100 / 3, "Chance (1/3)", (0, 105), out / "mst_accuracy.png")
+                 "Accuracy (%)", 100 / 3, "Chance (1/3)", (0, 105), out / "mst_accuracy.png",
+                 human.points("mst_accuracy"))
     model_figure(by_model(mst, mst_ldi), "MST — Lure Discrimination (MST)\nLDI vs Sequence Length",
-                 "LDI: p(similar | lure) − p(similar | foil)", 0, "Chance (0)", (-0.3, 1.05), out / "mst_ldi.png")
+                 "LDI: p(similar | lure) − p(similar | foil)", 0, "Chance (0)", (-0.3, 1.05), out / "mst_ldi.png",
+                 human.points("mst_ldi"))
 
     color = load_cells(args.mst_color, "color_memory")
     named = [c for c in color if c[1]["mode"] == "named"]
@@ -270,7 +277,8 @@ def main():
                  "Accuracy (%)", 100 / 6, "Chance (1/6)", (0, 105), out / "color_named_accuracy.png")
     continuous = [c for c in color if c[1]["mode"] == "continuous"]
     model_figure(by_model(continuous, color_error), "Color Memory — Continuous, color wheel (Brady2013)\nMean Absolute Error vs Sequence Length",
-                 "Mean absolute error (degrees)", 90, "Chance (90°)", (0, 125), out / "color_continuous_error.png")
+                 "Mean absolute error (degrees)", 90, "Chance (90°)", (0, 125), out / "color_continuous_error.png",
+                 human.points("color_mae"))
 
     assoc = load_cells(args.assoc, "associative_inference")
     for pair_type in sorted({c[1]["pair_type"] for c in assoc}):

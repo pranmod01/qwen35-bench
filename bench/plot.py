@@ -15,6 +15,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from bench import human
 from bench.summarize import load_rows
 
 # Model size is ordinal, so one hue light->dark rather than the original's categorical colors;
@@ -64,8 +65,8 @@ def base_model(name):
     return name.removesuffix("-img256")
 
 
-# Same reference point the original repo plots.
-HUMAN = {("afc_recognition", "Brady2008"): (2500, 93.0, "Brady et al. 2008")}
+# Human reference points per task (bench.human); paired associates has none (format mismatch, see there).
+HUMAN_FIGURE = {"afc_recognition": "afc_novel", "serial_order": "serial_afc"}
 
 plt.rcParams.update({
     "font.size": 14,
@@ -160,11 +161,8 @@ def make_plot(rows, task, dataset, title, out_dir):
     plot_chance(ax, rows)
     sizes = [r["n_images"] for r in rows]
     max_x = max(sizes)
-    if (task, dataset) in HUMAN:
-        x, y, cite = HUMAN[(task, dataset)]
-        ax.plot(x, y, marker="*", markersize=14, color="#222222", linestyle="None",
-                label=f"Human ({cite})", zorder=5)
-        max_x = x
+    if task in HUMAN_FIGURE:
+        max_x = max(max_x, human.draw(ax, human.points(HUMAN_FIGURE[task], dataset)))
 
     apply_axes(ax, sizes, max_x)
     finish(ax, fig, f"{title} ({DATASET_LABELS[dataset]})\nAccuracy vs Sequence Length",

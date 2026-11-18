@@ -27,7 +27,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.optimize import curve_fit
 
-from bench.plot import MODELS, base_model
+from bench import human
+from bench.plot import HUMAN_FIGURE, MODELS, base_model
 
 RUN_DIRS = ["results/recognition_single_foil", "results/serial_order_final", "results/pam_final",
             "results/tokens_full", "results/tokens_pam"]
@@ -123,6 +124,8 @@ def plot_curves(cells, out):
                     ax.plot(grid, logistic(np.log(grid), *params, ch), color=color, linewidth=1.5, alpha=0.8)
             grid = np.exp(np.linspace(0, math.log(max(n for k in cells if k[0] == task and k[1] == mod for n in cells[k])), 100))
             ax.plot(grid, [chance(task, n) for n in grid], color="#888888", linewidth=0.8, linestyle="--")
+            if task in HUMAN_FIGURE and not mod.startswith("tokens"):   # people never saw token items
+                human.draw(ax, human.points(HUMAN_FIGURE[task], mod), scale=0.01, markersize=8)
             ax.set_xscale("log")
             ax.set_ylim(0, 1.02)
             ax.grid(True, color="#e6e6e6", linewidth=0.6)
@@ -134,10 +137,15 @@ def plot_curves(cells, out):
                 ax.set_ylabel(f"{title}\naccuracy", fontsize=9)
             if i == len(TASKS) - 1:
                 ax.set_xlabel("studied items", fontsize=9)
-    handles, labels = axes[0][0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
+    # Human studies differ by row, so gather labels from every panel rather than the first.
+    seen = {}
+    for ax in axes.flat:
+        for h, l in zip(*ax.get_legend_handles_labels()):
+            seen.setdefault(l, h)
+    handles, labels = list(seen.values()), list(seen)
+    fig.legend(handles, labels, loc="lower center", ncol=min(len(labels), 5), fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
     fig.suptitle("Accuracy against list size (lines: logistic guide; dashed: chance)", fontsize=10)
-    fig.tight_layout(rect=(0, 0.04, 1, 0.97))
+    fig.tight_layout(rect=(0, 0.08, 1, 0.97))
     fig.savefig(out / "decay_curves.png", dpi=160)
     plt.close(fig)
 
