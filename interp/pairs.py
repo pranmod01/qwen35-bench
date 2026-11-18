@@ -28,6 +28,10 @@ class Pair:
     prefill: str = CHOICE_PREFILL   # None for PAM, which generates the word straight after the think block
 
 
+class NoCounterfactual(ValueError):
+    """No counterfactual word satisfies the pair constraints for this trial's target."""
+
+
 def _index_by_identity(items, item):
     return next(i for i, x in enumerate(items) if x is item)
 
@@ -118,12 +122,19 @@ def pam_pair(evaluator, dataset, n, item_length=8, token_pool="clean", wordpool=
     studied = {w for _, w in study}
     candidates = [w for w in words if w not in studied]
     random.shuffle(candidates)
+    # The benchmark pool runs out: at n=1637 every word in it is studied, and a target with a rare token count
+    # (ENCYCLOPEDIA is its only 6-token word) has no match at any n. Only then fall back to the extended pool,
+    # appended after the shuffle so pairs that never need it are drawn exactly as before.
+    in_pool = set(words)
+    fallback = [] if wordpool == "extended" else [w for w in pam_eval.load_wordpool("extended")
+                                                  if w not in studied and w not in in_pool]
+    random.Random(f"{target}:fallback").shuffle(fallback)
     build = lambda seq: pam_eval.build_messages(evaluator, seq, trial["study_prompt"], test["image"], layout="sandwich")
     clean = build(study)
     # Equal token counts in isolation do not guarantee equal counts in the prompt: in the sandwich layout the
     # word's second copy runs into the next pair's "Word:" label, and the tokenizer can merge across that
     # boundary differently for the two words. So render both prompts and keep the first candidate that aligns.
-    for alt in candidates:
+    for k, alt in enumerate(candidates + fallback):
         alt_ids, alt_len = word_ids(tokenizer, alt)
         if alt_len != target_len or (alt_ids & target_ids):
             continue
@@ -133,11 +144,13 @@ def pam_pair(evaluator, dataset, n, item_length=8, token_pool="clean", wordpool=
         if aligned(evaluator, clean, corrupt, prefill=None):
             break
     else:
-        raise ValueError(f"no length-matched counterfactual word for {target!r} that keeps the prompts aligned")
+        raise NoCounterfactual(f"no length-matched counterfactual word for {target!r} that keeps the prompts aligned")
+    counterfactual_pool = wordpool if k < len(candidates) else "extended"
     return Pair(
         task="paired_associates", clean=clean, corrupt=corrupt,
         answer=tuple(sorted(target_ids)), counterfactual=tuple(sorted(alt_ids)), slot=slot, n=n,
         meta={"dataset": dataset, "word": target, "counterfactual_word": alt, "wordpool": wordpool,
+              "counterfactual_pool": counterfactual_pool,
               **({"item_length": item_length, "token_pool": token_pool} if dataset == token_stimuli.DATASET else {})},
         prefill=None,
     )
@@ -149,4 +162,18 @@ BUILDERS = {"afc_recognition": recognition_pair, "serial_order": serial_order_pa
 def make_pair(evaluator, task, dataset, n, seed, trial, **kw):
     """Seeded like the benchmark: one RNG stream per (seed), advanced per trial."""
     random.seed(f"{seed}:{trial}")
-    return BUILDERS[task](evaluator, dataset, n, **kw)
+    try:
+        return BUILDERS[task](evaluator, dataset, n, **kw)
+    except NoCounterfactual as e:
+        first_error = str(e)
+    # A trial with no buildable counterfactual (PAM n=1637: every pool word studied, and no extended-pool word fits
+    # the target) is redrawn from its own stream. Trials that build never reach here, so finished cells are unchanged.
+    for retry in range(1, 6):
+        random.seed(f"{seed}:{trial}:redraw{retry}")
+        try:
+            pair = BUILDERS[task](evaluator, dataset, n, **kw)
+        except NoCounterfactual:
+            continue
+        pair.meta["redrawn"] = {"retry": retry, "first_error": first_error}
+        return pair
+    raise NoCounterfactual(f"{first_error} (and 5 redraws)")
