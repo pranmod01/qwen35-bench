@@ -3,12 +3,12 @@
 (`scrambled`), the two pools sharing token frequencies. One figure per task, one row per item length, one column
 per model size, as bench/plot_tokens.recall_vs_recognition.
 
-Recombined foils carry a language prior (an intact span reads better than two halves), so those figures also draw
-the `baseline: true` cells, where the tested item was never studied: memory is the gap between a pool's solid line
-and its dotted one, not its height above chance. Novel-foil recognition and serial order have no such prior and
-draw the two pools alone.
+Recombined foils carry a language prior (an intact span reads better than two halves). With --baselines, those
+figures also draw the `baseline: true` cells, where the tested item was never studied: memory is the gap between a
+pool's solid line and its dotted one, not its height above chance. Baselines are off by default for now. Novel-foil
+recognition and serial order have no such prior and always draw the two pools alone.
 
-Usage: python3 -m bench.plot_natural [--out plots]   (system python3: matplotlib is not in the qwen35 venv)
+Usage: python3 -m bench.plot_natural [--out plots] [--baselines]   (system python3: matplotlib is not in the qwen35 venv)
 """
 import argparse
 from pathlib import Path
@@ -31,7 +31,7 @@ POOLS = [
 FIGURES = [
     ("afc_recognition", {"foil_type": "novel"}, "natural_recognition_novel", "2AFC — Novel foil, natural vs scrambled text"),
     ("afc_recognition", {"foil_type": "recombined"}, "natural_recognition_recombined",
-     "2AFC — Recombined foil, natural vs scrambled text (dotted: item unstudied, the language prior alone)"),
+     "2AFC — Recombined foil, natural vs scrambled text"),
     ("serial_order", {}, "natural_serial_order", "Serial AFC, natural vs scrambled text"),
 ]
 
@@ -47,9 +47,11 @@ def plot_cells(ax, cells, color, marker, linestyle, label, hollow=False):
                 markerfacecolor="white" if hollow else color, markeredgewidth=1.5)
 
 
-def task_figure(rows, task, filt, name, title, out_dir):
+def task_figure(rows, task, filt, name, title, out_dir, baselines=False):
     studied = [r for r in select(rows, task=task, **filt) if not r.get("baseline")]
-    baseline = [r for r in select(rows, task=task, **filt) if r.get("baseline")]
+    baseline = [r for r in select(rows, task=task, **filt) if r.get("baseline")] if baselines else []
+    if baseline:
+        title += " (dotted: item unstudied, the language prior alone)"
     if not studied:
         print(f"no results for {name}, skipped")
         return
@@ -80,12 +82,14 @@ def task_figure(rows, task, filt, name, title, out_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="plots")
+    parser.add_argument("--baselines", action="store_true",
+                        help="draw the unstudied-item baselines on the recombined-foil figure")
     args = parser.parse_args()
     out_dir = Path(args.out) / "tokens"
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = load_cells(NATURAL)
     for task, filt, name, title in FIGURES:
-        task_figure(rows, task, filt, name, title, out_dir)
+        task_figure(rows, task, filt, name, title, out_dir, args.baselines)
 
 
 if __name__ == "__main__":
