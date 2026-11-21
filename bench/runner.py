@@ -34,8 +34,19 @@ def is_done(path):
     return result.get("error") is None and not result.get("skipped")
 
 
-def run_all(cfg, overwrite=False, dry_run=False):
+def matches(condition, where):
+    """True if every `where` key is in the condition with one of its values (compared as strings, as on the CLI)."""
+    return all(key in condition and str(condition[key]) in values for key, values in where.items())
+
+
+def run_all(cfg, overwrite=False, dry_run=False, where=None):
     runs = expand_runs(cfg)
+    if where:
+        # A typo'd key would otherwise select nothing and the job would exit as if it had finished.
+        unknown = set(where) - {key for run in runs for key in run.condition}
+        if unknown:
+            raise ValueError(f"--where key(s) {sorted(unknown)} are in no condition of this config")
+        runs = [run for run in runs if matches(run.condition, where)]
     prov = provenance(cfg)
     print(f"{len(runs)} runs: {len(cfg['models'])} model(s) x {len(cfg['tasks'])} task(s) x {len(cfg['seeds'])} seed(s)")
 

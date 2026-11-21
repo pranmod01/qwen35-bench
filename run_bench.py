@@ -20,6 +20,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="list the runs without loading a model")
     parser.add_argument("--task", action="append", help="only run this task (repeatable); default is every task in the config")
     parser.add_argument("--model", action="append", help="only run this model name (repeatable); default is every model in the config")
+    parser.add_argument("--where", action="append", metavar="KEY=V1[,V2]",
+                        help="only run conditions whose KEY is one of the values, e.g. --where pair_type=word "
+                             "--where n_chains=2,5,25 (repeatable, all must match); for splitting one config into jobs")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -37,7 +40,14 @@ def main():
             parser.error(f"config has no model(s): {', '.join(sorted(missing))}")
         cfg["models"] = [m for m in cfg["models"] if m["name"] in args.model]
 
-    run_all(cfg, overwrite=args.overwrite, dry_run=args.dry_run)
+    where = {}
+    for item in args.where or []:
+        key, sep, values = item.partition("=")
+        if not sep or not values:
+            parser.error(f"--where needs KEY=V1[,V2], got {item!r}")
+        where[key] = set(values.split(","))
+
+    run_all(cfg, overwrite=args.overwrite, dry_run=args.dry_run, where=where)
 
 
 if __name__ == "__main__":
