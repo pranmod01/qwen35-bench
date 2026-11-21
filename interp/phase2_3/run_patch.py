@@ -15,6 +15,19 @@ heads_by_layer (o_proj input at every probe position, one head at a time), resid
 output at every probe position, one layer at a time), residual_at_study_span (below).
 Recovery for a patch = (LD_patched - LD_base) / (LD_source - LD_base).
 
+Thinking (a `thinking` block in the model config, as the bench's thinking configs have it): every run generates its
+own trace from its own cache and is scored after it (interp/thinking.py), so LD_clean, LD_corrupt and LD_patched
+each come from their own trace. Two teacher-forced runs per patch split the effect: "direct" is the patched cache
+with the base run's trace forced in (what the patch does at the answer alone), "via_trace" the unpatched base cache
+with the patched run's trace forced in (what it does through the text it made the model write). Their recoveries
+are summarized beside the free-generation one. Hook surfaces (residual_at_probe, heads_by_layer) apply at the probe
+positions only, before the trace; residual_at_study_span is not supported with thinking. Every trace is kept in a
+sidecar <cell>.traces.json.gz: the clean and corrupted traces in full, each patched one as where it leaves its base
+trace plus the tokens from there; the main file has each trace's length, stop and divergence points.
+
+Each trial is checkpointed to <cell>.partial.json.gz, so a cell longer than a job's time limit resumes where the
+last job stopped (chain jobs with --dependency=afterany).
+
 residual_at_study_span re-runs the base prefix with one decoder layer's output overwritten by the source's over a
 span of prefix positions, then runs the probe from the resulting cache. Spans: "item", the positions whose input
 embeddings differ between the two prompts (the manipulated item; both swapped slots for serial order, both copies
@@ -25,6 +38,7 @@ run's ("/reset_M"), and with every full-attention layer's keys/values reset ("/r
 carries a study-time patch to the answer.
 """
 import argparse
+import gzip
 import json
 import sys
 import time
@@ -37,6 +51,7 @@ import yaml
 from bench.config import provenance
 from bench.models import build_evaluator
 from interp import pairs
+from interp import thinking
 from interp.harness import CachePatch, Capture, Harness, Override, run_patched
 
 SURFACES = ("all", "all_M", "all_conv", "all_KV", "M_by_layer", "KV_by_layer", "heads_by_layer", "residual_at_probe",
@@ -58,6 +73,8 @@ def load_config(path):
     unknown = set(cfg["directions"]) - set(DIRECTIONS)
     if unknown:
         raise ValueError(f"unknown directions {sorted(unknown)}; expected {sorted(DIRECTIONS)}")
+    if cfg["model"].get("thinking", {}).get("enabled") and "residual_at_study_span" in cfg["surfaces"]:
+        raise ValueError("residual_at_study_span is not supported with thinking")
     return cfg
 
 
@@ -85,6 +102,31 @@ def is_done(path):
         return json.loads(path.read_text()).get("error") is None
     except json.JSONDecodeError:
         return False
+
+
+def write_gz(path, obj):
+    """Write via a temporary file, so a job killed mid-write leaves the previous checkpoint intact."""
+    tmp = path.with_name(path.name + ".tmp")
+    with gzip.open(tmp, "wt") as f:
+        json.dump(obj, f)
+    tmp.replace(path)
+
+
+def load_partial(path, cfg):
+    """(trials, traces, elapsed s, peak GB) checkpointed by an earlier job on this cell, if its config matches."""
+    if not path.exists():
+        return [], [], 0.0, 0.0
+    with gzip.open(path, "rt") as f:
+        d = json.load(f)
+    if d["config"] != cfg:
+        print(f"  {path.name} was written under a different config; starting the cell over", flush=True)
+        return [], [], 0.0, 0.0
+    return d["trials"], d["traces"], d["elapsed_s"], d["peak_gpu_gb"]
+
+
+def peak_gpu_gb():
+    """Peak allocated memory summed over the visible cards: one card for most runs, several with device_map: auto."""
+    return round(sum(torch.cuda.max_memory_allocated(d) for d in range(torch.cuda.device_count())) / 1e9, 2)
 
 
 def pair_kwargs(cond):
@@ -206,6 +248,59 @@ def run_trial(h, pair, cfg):
     }
 
 
+def run_trial_thinking(h, pair, cfg, trial_seed):
+    """run_trial with thinking: each run writes its own trace (common random numbers across the trial's runs)."""
+    prompts = {"clean": h.prepare(pair.clean), "corrupt": h.prepare(pair.corrupt)}
+    if prompts["clean"].length != prompts["corrupt"].length or prompts["clean"].split != prompts["corrupt"].split:
+        raise ValueError("clean and corrupted prompts are not aligned")
+    us = thinking.uniforms(trial_seed, h.ev.thinking["budget"])
+    ld_of = lambda logits: h.logit_diff(logits, pair.answer, pair.counterfactual)
+    caches = {k: h.run_prefix(p) for k, p in prompts.items()}
+    runs = {}
+    for k in prompts:
+        logits, ids, stop = thinking.free_run(h, prompts[k], caches[k], [], [], us, pair.prefill)
+        runs[k] = {"ld": ld_of(logits), "ids": ids, "stop": stop}
+    need_residual = "residual_at_probe" in cfg["surfaces"]
+    need_heads = "heads_by_layer" in cfg["surfaces"]
+
+    patched, direct, via, stats, suffixes = {}, {}, {}, {}, {}
+    for direction in cfg["directions"]:
+        base, source = DIRECTIONS[direction]
+        captures = capture_source(h, prompts[source], caches[source], need_residual, need_heads)
+        for d in (patched, direct, via, stats, suffixes):
+            d[direction] = {}
+        for surface in cfg["surfaces"]:
+            for d in (patched, direct, via, stats, suffixes):
+                d[direction][surface] = {}
+            for unit, cache_patches, hooks in patch_units(h, surface, caches[source], captures):
+                logits, ids, stop = thinking.free_run(h, prompts[base], caches[base], cache_patches, hooks, us, pair.prefill)
+                patched[direction][surface][unit] = ld_of(logits)
+                k_base = thinking.diverge(ids, runs[base]["ids"])
+                if k_base is None:   # same trace as the base run: forcing either trace is this run again / the base run
+                    direct[direction][surface][unit] = patched[direction][surface][unit]
+                    via[direction][surface][unit] = runs[base]["ld"]
+                else:
+                    direct[direction][surface][unit] = ld_of(thinking.forced_run(
+                        h, prompts[base], caches[base], cache_patches, hooks, runs[base]["ids"], pair.prefill))
+                    via[direction][surface][unit] = ld_of(thinking.forced_run(
+                        h, prompts[base], caches[base], [], [], ids, pair.prefill))
+                stats[direction][surface][unit] = {"n_tokens": len(ids), "stop": stop, "diverge_base": k_base,
+                                                   "diverge_source": thinking.diverge(ids, runs[source]["ids"])}
+                suffixes[direction][surface][unit] = {"from": k_base, "ids": ids[k_base:] if k_base is not None else []}
+        del captures
+    del caches
+    trace_stats = {k: {"n_tokens": len(r["ids"]), "stop": r["stop"]} for k, r in runs.items()}
+    trace_stats["clean"]["diverge_corrupt"] = thinking.diverge(runs["clean"]["ids"], runs["corrupt"]["ids"])
+    return {
+        "answer": pair.answer, "counterfactual": pair.counterfactual, "slot": pair.slot, "meta": pair.meta,
+        "prompt_tokens": prompts["clean"].length, "probe_tokens": prompts["clean"].length - prompts["clean"].split,
+        "trial_seed": trial_seed, "ld_clean": runs["clean"]["ld"], "ld_corrupt": runs["corrupt"]["ld"],
+        "patched": patched, "patched_direct": direct, "patched_via_trace": via,
+        "traces": trace_stats, "trace_stats": stats,
+        "_traces": {"clean": runs["clean"]["ids"], "corrupt": runs["corrupt"]["ids"], "patched": suffixes},
+    }
+
+
 def summarize(trials, cfg):
     """Mean recovery and the fraction of trials whose answer sign is restored, per direction / surface / unit."""
     out = {"n_trials": len(trials),
@@ -214,23 +309,32 @@ def summarize(trials, cfg):
            "frac_clean_correct": sum(t["ld_clean"] > 0 for t in trials) / len(trials),
            "frac_corrupt_correct": sum(t["ld_corrupt"] < 0 for t in trials) / len(trials),
            "recovery": {}, "frac_restored": {}}
-    for direction in cfg["directions"]:
-        base_key, source_key = DIRECTIONS[direction]
-        out["recovery"][direction], out["frac_restored"][direction] = {}, {}
-        for surface in cfg["surfaces"]:
-            rec, restored = {}, {}
-            for unit in trials[0]["patched"][direction][surface]:
-                vals, signs = [], []
-                for t in trials:
-                    base, source = t[f"ld_{base_key}"], t[f"ld_{source_key}"]
-                    x = t["patched"][direction][surface][unit]
-                    if abs(source - base) > 1e-6:
-                        vals.append((x - base) / (source - base))
-                    signs.append((x > 0) == (source > 0))
-                rec[unit] = sum(vals) / len(vals) if vals else None
-                restored[unit] = sum(signs) / len(signs)
-            out["recovery"][direction][surface] = rec
-            out["frac_restored"][direction][surface] = restored
+    # Thinking runs also have the teacher-forced splits of each patch (run_trial_thinking).
+    for key, suffix in (("patched", ""), ("patched_direct", "_direct"), ("patched_via_trace", "_via_trace")):
+        if key not in trials[0]:
+            continue
+        rec_all, restored_all = out.setdefault(f"recovery{suffix}", {}), out.setdefault(f"frac_restored{suffix}", {})
+        for direction in cfg["directions"]:
+            base_key, source_key = DIRECTIONS[direction]
+            rec_all[direction], restored_all[direction] = {}, {}
+            for surface in cfg["surfaces"]:
+                rec, restored = {}, {}
+                for unit in trials[0][key][direction][surface]:
+                    vals, signs = [], []
+                    for t in trials:
+                        base, source = t[f"ld_{base_key}"], t[f"ld_{source_key}"]
+                        x = t[key][direction][surface][unit]
+                        if abs(source - base) > 1e-6:
+                            vals.append((x - base) / (source - base))
+                        signs.append((x > 0) == (source > 0))
+                    rec[unit] = sum(vals) / len(vals) if vals else None
+                    restored[unit] = sum(signs) / len(signs)
+                rec_all[direction][surface] = rec
+                restored_all[direction][surface] = restored
+    if "traces" in trials[0]:
+        for k in ("clean", "corrupt"):
+            out[f"trace_tokens_{k}"] = sum(t["traces"][k]["n_tokens"] for t in trials) / len(trials)
+            out[f"frac_budget_{k}"] = sum(t["traces"][k]["stop"] == "budget" for t in trials) / len(trials)
     return out
 
 
@@ -248,7 +352,6 @@ def main():
         for c in cells:
             print(f"  [{'todo' if c in pending else 'done'}] {cell_path(cfg, c)}")
         return
-        return
     if not pending:
         return
 
@@ -258,26 +361,43 @@ def main():
     for k, cell in enumerate(pending, 1):
         cond, task, seed = cell["condition"], cell["task"], cell["seed"]
         print(f"[{k}/{len(pending)}] {task} {cond} seed={seed}", flush=True)
-        t0, trials, error = time.time(), [], None
-        torch.cuda.reset_peak_memory_stats()
+        out = cell_path(cfg, cell)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        partial = out.with_name(out.stem + ".partial.json.gz")
+        trials, traces, prior_s, prior_peak = ([], [], 0.0, 0.0) if args.overwrite else load_partial(partial, cfg)
+        first = len(trials)
+        if trials:
+            print(f"  resuming at trial {len(trials)} from {partial.name}", flush=True)
+        t0, error = time.time(), None
+        for d in range(torch.cuda.device_count()):   # every card, for models split with device_map: auto
+            torch.cuda.reset_peak_memory_stats(d)
         try:
-            for i in range(cond["n_trials"]):
+            for i in range(first, cond["n_trials"]):
                 pair = pairs.make_pair(ev, task, cond["dataset"], cond["n_images"], seed=seed, trial=i, **pair_kwargs(cond))
-                trials.append({"trial": i, **run_trial(h, pair, cfg)})
-                if i == 0:
-                    print(f"  trial 0: {trials[0]['prompt_tokens']} tokens, {time.time() - t0:.1f}s", flush=True)
+                if ev.thinking:
+                    t = run_trial_thinking(h, pair, cfg, trial_seed=f"{seed}:{i}")
+                    traces.append({"trial": i, **t.pop("_traces")})
+                else:
+                    t = run_trial(h, pair, cfg)
+                trials.append({"trial": i, **t})
+                write_gz(partial, {"config": cfg, "trials": trials, "traces": traces,
+                                   "elapsed_s": prior_s + time.time() - t0, "peak_gpu_gb": max(prior_peak, peak_gpu_gb())})
+                if i == first:
+                    print(f"  trial {i}: {t['prompt_tokens']} tokens, {time.time() - t0:.1f}s", flush=True)
         except Exception:
             error = traceback.format_exc()
             print(f"  FAILED:\n{error}", flush=True)
             torch.cuda.empty_cache()
         result = {"run": {"model": cfg["model"], "task": task, "condition": cond, "seed": seed}, "config": cfg,
                   "layers": {"linear": h.linear_layers, "full": h.full_layers},
-                  "provenance": prov, "elapsed_s": round(time.time() - t0, 1),
-                  "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2), "error": error,
+                  "provenance": prov, "elapsed_s": round(prior_s + time.time() - t0, 1),
+                  "peak_gpu_gb": max(prior_peak, peak_gpu_gb()), "error": error,
                   "trials": trials, "metrics": summarize(trials, cfg) if trials and not error else {}}
-        out = cell_path(cfg, cell)
-        out.parent.mkdir(parents=True, exist_ok=True)
+        if traces and not error:
+            write_gz(out.with_name(out.stem + ".traces.json.gz"), {"tokenizer": cfg["model"]["model_id"], "trials": traces})
         out.write_text(json.dumps(result, indent=1))
+        if not error and partial.exists():
+            partial.unlink()
         if result["metrics"]:
             m = result["metrics"]
             heads = {d: {s: v.get("all") for s, v in m["recovery"][d].items() if "all" in v} for d in m["recovery"]}

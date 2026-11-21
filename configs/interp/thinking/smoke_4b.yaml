@@ -1,0 +1,22 @@
+# Smoke test of thinking-mode patching (interp/thinking.py): 4B, Brady, 2 trials per task at small n, budget cut to
+# 1,024 tokens. Checks: the "all" patch (whole cache from the source) must reproduce the source run's trace token
+# for token and its LD (recovery 1), since every run of a trial shares its random numbers; traces in the sidecar;
+# per-trial resume (the job kills the first run partway and restarts it).
+
+run_name: thinking_smoke_4b
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b
+  model_id: Qwen/Qwen3.5-4B
+  device_map: cuda
+  thinking: {enabled: true, budget: 1024, temperature: 0.6, top_p: 0.95, top_k: 20}
+
+tasks:
+  - {task: afc_recognition, dataset: Brady2008, n_images: [5], n_trials: 2}
+  - {task: serial_order, dataset: Brady2008, n_images: [2], n_trials: 2}
+  - {task: paired_associates, dataset: Brady2008, n_images: [5], n_trials: 2}
+
+surfaces: [all, all_M, all_KV, KV_by_layer, residual_at_probe]
+directions: [clean_to_corrupt, corrupt_to_clean]

@@ -50,7 +50,12 @@ class Harness:
     # ---- prompts -------------------------------------------------------------------------------------------
 
     def prepare(self, messages, prefill=CHOICE_PREFILL):
-        inputs = self.ev._prepare_inputs(messages, prefill=prefill)
+        """With thinking on, the prompt ends in the open think block and the prefill comes after the trace instead
+        (interp/thinking.py), so it is not rendered here."""
+        if self.ev.thinking:
+            inputs = self.ev._prepare_inputs(messages, opening_think=True)
+        else:
+            inputs = self.ev._prepare_inputs(messages, prefill=prefill)
         inputs = dict(inputs.items()) if hasattr(inputs, "items") else dict(inputs)
         return Prompt(inputs=inputs, split=self.find_split(inputs["input_ids"]), position_ids=self.position_ids(inputs))
 

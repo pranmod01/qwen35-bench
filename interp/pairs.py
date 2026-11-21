@@ -38,8 +38,10 @@ def _index_by_identity(items, item):
 
 def aligned(evaluator, clean, corrupt, prefill):
     """True if the two rendered prompts have the same token count (positions line up slot for slot)."""
-    a = evaluator._prepare_inputs(clean, prefill=prefill)["input_ids"]
-    b = evaluator._prepare_inputs(corrupt, prefill=prefill)["input_ids"]
+    # With thinking on the prompt ends in the open think block (what the patching harness runs).
+    kw = {"opening_think": True} if evaluator.thinking else {"prefill": prefill}
+    a = evaluator._prepare_inputs(clean, **kw)["input_ids"]
+    b = evaluator._prepare_inputs(corrupt, **kw)["input_ids"]
     return a.shape == b.shape
 
 
