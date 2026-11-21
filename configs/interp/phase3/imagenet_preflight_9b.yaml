@@ -1,0 +1,23 @@
+# Preflight for Phase 3 on ImageNet, 9B: one trial per task, every surface and both directions. Recognition at
+# n=100 and 500 gives the 9B peak memory per prompt token (only n<=25 has run on the 9B), which sets how the 9B
+# grid splits between 48 GB cards, an H100 and two cards. Serial order and PAM at 500 check those pairs.
+#
+#     sbatch --job-name=interp_p3_in_pre9b --time=02:00:00 scripts/interp.sbatch interp.phase2_3.run_patch configs/interp/phase3/imagenet_preflight_9b.yaml
+
+run_name: phase3_imagenet_preflight
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-9b-img256
+  model_id: Qwen/Qwen3.5-9B
+  max_image_size: 256
+  device_map: cuda
+
+tasks:
+  - {task: afc_recognition, dataset: imagenet, n_images: [100, 500], n_trials: 1}
+  - {task: serial_order, dataset: imagenet, n_images: [500], n_trials: 1}
+  - {task: paired_associates, dataset: imagenet, wordpool: extended, n_images: [500], n_trials: 1}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]   # as the Brady Phase 3 configs
+directions: [clean_to_corrupt, corrupt_to_clean]

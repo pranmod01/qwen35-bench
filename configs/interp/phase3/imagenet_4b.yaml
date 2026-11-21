@@ -1,0 +1,24 @@
+# Phase 3 on ImageNet, 4B: the benchmark's ImageNet grids (configs/{recognition_single_foil,serial_order_final,pam_final}_imagenet.yaml)
+# up to n=1500, the sizes that fit a 48 GB card. ImageNet crops are 256 px, ~66 tokens an image like Brady, so the 4B
+# peak is ~9.3 GB + 0.26 GB per 1k prompt tokens (Brady Phase 3): n=1500 ~35 GB. n=2000-3500 are in imagenet_4b_large.yaml.
+# PAM uses the extended word pool as the benchmark's ImageNet run does. Check the pairs first (interp.phase0.test_pairs).
+#
+#     sbatch --job-name=interp_p3_in_4b --time=12:00:00 scripts/interp.sbatch interp.phase2_3.run_patch configs/interp/phase3/imagenet_4b.yaml
+
+run_name: phase3_imagenet_4b
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b-img256
+  model_id: Qwen/Qwen3.5-4B
+  max_image_size: 256
+  device_map: cuda
+
+tasks:
+  - {task: afc_recognition, dataset: imagenet, n_images: [1, 5, 25, 100, 250, 500, 1000, 1500], n_trials: 50}
+  - {task: serial_order, dataset: imagenet, n_images: [2, 5, 25, 100, 250, 500, 1000, 1500], n_trials: 50}
+  - {task: paired_associates, dataset: imagenet, wordpool: extended, n_images: [1, 5, 25, 100, 250, 500, 1000, 1500], n_trials: 50}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]   # as the Brady Phase 3 configs
+directions: [clean_to_corrupt, corrupt_to_clean]

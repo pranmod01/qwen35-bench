@@ -1,0 +1,22 @@
+# Preflight: can the patching run split the model over two 48 GB cards (device_map: auto) instead of waiting for
+# one of the short partition's four H100s? One trial of the hardest 4B ImageNet cell, recognition at n=3500
+# (~231k tokens, ~70 GB by the Brady memory fit), every surface and both directions. peak_gpu_gb is summed over
+# both cards. Passing means the large ImageNet cells and the stuck Brady H100 cells can run on 2x A6000.
+#
+#     sbatch --job-name=interp_p3_in_pre2gpu --time=04:00:00 --gres=gpu:A6000:2 --mem=96G scripts/interp.sbatch interp.phase2_3.run_patch configs/interp/phase3/imagenet_preflight_2gpu.yaml
+
+run_name: phase3_imagenet_preflight
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b-img256
+  model_id: Qwen/Qwen3.5-4B
+  max_image_size: 256
+  device_map: auto
+
+tasks:
+  - {task: afc_recognition, dataset: imagenet, n_images: [3500], n_trials: 1}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]
+directions: [clean_to_corrupt, corrupt_to_clean]
