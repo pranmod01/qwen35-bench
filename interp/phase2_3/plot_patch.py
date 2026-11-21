@@ -5,10 +5,11 @@
 
 One figure per view, each a grid of task (rows) x list size (columns):
   surfaces.png   recovery for the coarse surfaces (all, M, conv, K/V), both directions
-  layers.png     recovery by layer for K/V (full-attention layers), M (DeltaNet layers) and the residual at the probe
+  layers.png     recovery by layer for K/V (full-attention layers), M (DeltaNet layers) and the residual at the probe;
+                 the line is the mean over trials and the band the per-trial 25th-75th percentile (recovery and ld)
   heads.png      recovery by (full-attention layer, head)
   study_span.png        recovery by layer for the residual patched over the study-list item, over every prefix
-                        position after it, and at the probe (residual_at_study_span runs)
+                        position after it, and at the probe (residual_at_study_span runs), with the same bands
   study_span_split.png  the two study-span curves again, each also with the DeltaNet states or the keys/values
                         reset to the unpatched run before the probe: which channel carries the patch to the answer
 A view is drawn only if the run has its surfaces.
@@ -67,6 +68,35 @@ def mean_patched_ld(trials):
         out[d] = {s: {u: float(np.mean([t["patched"][d][s][u] for t in trials])) for u in units}
                   for s, units in by_surface.items()}
     return out
+
+
+# (base run, source run) per direction, as in run_patch.DIRECTIONS (not imported: run_patch pulls in torch and the model).
+BASE_SOURCE = {"clean_to_corrupt": ("corrupt", "clean"), "corrupt_to_clean": ("clean", "corrupt")}
+
+
+def trial_values(trials, direction, surface, unit, metric):
+    """Per-trial values behind one plotted mean: recovery ratios (trials with no clean-corrupted gap dropped, as in
+    run_patch.summarize) or raw patched LDs. None for the flip metric, which has no per-trial spread."""
+    if metric == "ld":
+        return np.array([t["patched"][direction][surface][unit] for t in trials])
+    if metric != "recovery":
+        return None
+    base_key, source_key = BASE_SOURCE[direction]
+    vals = []
+    for t in trials:
+        base, source = t[f"ld_{base_key}"], t[f"ld_{source_key}"]
+        if abs(source - base) > 1e-6:
+            vals.append((t["patched"][direction][surface][unit] - base) / (source - base))
+    return np.array(vals) if vals else None
+
+
+def iqr_band(ax, trials, direction, surface, layer_units, metric, color):
+    """Shade the per-trial 25th-75th percentile behind a by-layer curve; layer_units is [(layer, unit key)]."""
+    band = [(x, trial_values(trials, direction, surface, u, metric)) for x, u in layer_units]
+    band = [(x, np.percentile(v, [25, 75])) for x, v in band if v is not None]
+    if band:
+        ax.fill_between([b[0] for b in band], [b[1][0] for b in band], [b[1][1] for b in band],
+                        color=color, alpha=0.15, linewidth=0)
 
 
 def reference_lines(ax, m):
@@ -156,11 +186,13 @@ def plot_layers(cells, out, direction="clean_to_corrupt", metric="recovery"):
                 continue
             n = sizes[task][j]
             rec = cells[(task, n)]["metrics"][key][direction]
+            trials = cells[(task, n)]["trials"]
             for surface, label, color, marker in LAYER_SERIES:
                 if surface not in rec:
                     continue
-                pts = sorted((int(u[1:]), v) for u, v in rec[surface].items() if v is not None)
-                ax.plot([p[0] for p in pts], [p[1] for p in pts], marker=marker, markersize=3.5, linewidth=1.2, color=color, label=label)
+                pts = sorted((int(u[1:]), u, v) for u, v in rec[surface].items() if v is not None)
+                ax.plot([p[0] for p in pts], [p[2] for p in pts], marker=marker, markersize=3.5, linewidth=1.2, color=color, label=label)
+                iqr_band(ax, trials, direction, surface, [(p[0], p[1]) for p in pts], metric, color)
             ax.axhline(0, color="#888888", linewidth=0.8)
             if metric == "ld":
                 reference_lines(ax, cells[(task, n)]["metrics"])
@@ -174,7 +206,8 @@ def plot_layers(cells, out, direction="clean_to_corrupt", metric="recovery"):
                 ax.set_xlabel("layer", fontsize=9)
     handles, labels = legend_from(axes)
     fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
-    fig.suptitle(f"{word} by layer, {DIRECTION_STYLE[direction][1]}", fontsize=10)
+    spread = "" if metric == "flip" else " (line = mean over trials, band = middle 50% of trials)"
+    fig.suptitle(f"{word} by layer, {DIRECTION_STYLE[direction][1]}{spread}", fontsize=10)
     fig.tight_layout(rect=(0, 0.05, 1, 0.96))
     fig.savefig(out / f"layers{DIRECTION_SUFFIX[direction]}{suffix}.png", dpi=160)
     plt.close(fig)
@@ -278,10 +311,14 @@ def plot_study_span(cells, out, direction="clean_to_corrupt", metric="recovery",
                     if pts:
                         ax.plot([p[0] for p in pts], [p[1] for p in pts], linestyle=ls, marker=marker if not reset else None,
                                 markersize=3, linewidth=1.2, color=color, label=f"{label}, {reset_label}" if split else f"residual at {label}")
+                        if not split:   # six curves in the split view; bands there would bury them
+                            iqr_band(ax, cell["trials"], direction, "residual_at_study_span",
+                                     [(p[0], f"{span}/L{p[0]}") for p in pts], metric, color)
             if not split and "residual_at_probe" in rec:
-                pts = sorted((int(u[1:]), v) for u, v in rec["residual_at_probe"].items() if v is not None)
-                ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="^", markersize=3, linewidth=1.2, color="#8c8c8c",
+                pts = sorted((int(u[1:]), u, v) for u, v in rec["residual_at_probe"].items() if v is not None)
+                ax.plot([p[0] for p in pts], [p[2] for p in pts], marker="^", markersize=3, linewidth=1.2, color="#8c8c8c",
                         label="residual at probe")
+                iqr_band(ax, cell["trials"], direction, "residual_at_probe", [(p[0], p[1]) for p in pts], metric, "#8c8c8c")
             if span_rec.get("item/emb") is not None:
                 ax.plot([-1], [span_rec["item/emb"]], marker="D", markersize=4, color="#2a78d6", linestyle="none",
                         label="item embeddings (check: should be the source run)")
@@ -299,7 +336,8 @@ def plot_study_span(cells, out, direction="clean_to_corrupt", metric="recovery",
     handles, labels = legend_from(axes)
     fig.legend(handles, labels, loc="lower center", ncol=min(len(labels), 4), fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
     what = "with each channel reset before the probe" if split else "residual patched during study vs at the probe"
-    fig.suptitle(f"{word} by layer, {what}, {DIRECTION_STYLE[direction][1]}", fontsize=10)
+    spread = "" if split or metric == "flip" else "\n(line = mean over trials, band = middle 50% of trials)"
+    fig.suptitle(f"{word} by layer, {what}, {DIRECTION_STYLE[direction][1]}{spread}", fontsize=10)
     fig.tight_layout(rect=(0, 0.08 if split else 0.05, 1, 0.96))
     fig.savefig(out / f"study_span{'_split' if split else ''}{DIRECTION_SUFFIX[direction]}{suffix}.png", dpi=160)
     plt.close(fig)
