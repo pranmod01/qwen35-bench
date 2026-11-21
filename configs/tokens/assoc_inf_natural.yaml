@@ -1,0 +1,50 @@
+# Associative inference on natural-text token items, L=8 and L=64 (2026-11-21). The counterpart of
+# configs/tokens/natural_full_L{8,64}.yaml for this task: same run_name `tokens_natural`, pools `natural` (spans of
+# WikiText-103) and `scrambled` (the same spans' tokens shuffled), and the clean-pool grid of
+# configs/tokens/assoc_inf_L{8,64}.yaml, so natural vs scrambled vs clean compare cell for cell.
+#
+# No `baseline: true` cells: recognition needed them because a recombined foil is a seamed span and an intact span
+# wins on the language prior alone. Here every option is an intact studied item (C, or another chain's C), so the
+# prior favours neither. The span pools hold 100,000 spans at L8 and L64; the largest cell needs 15,750 (L8 image).
+#
+# Runs only after configs/tokens/assoc_inf_gate.yaml passes. One job per model, resubmitted with
+# --dependency=afterany:<prev> on timeout (the runner skips finished cells).
+#
+#     X="--partition=burst --exclude=ins047,ins081,ins082,ins091,ins092 --time=48:00:00 --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True"
+#     sbatch $X --gres=gpu:A6000:1 scripts/bench.sbatch configs/tokens/assoc_inf_natural.yaml --model qwen3.5-0.8b
+#     sbatch $X --gres=gpu:2 --mem=96G scripts/bench.sbatch configs/tokens/assoc_inf_natural.yaml --model qwen3.5-2b  (4b: --mem=128G)
+#     sbatch $X --gres=gpu:A6000:3 --mem=128G scripts/bench.sbatch configs/tokens/assoc_inf_natural.yaml --model qwen3.5-9b
+
+run_name: tokens_natural
+
+output_dir: results
+
+seeds: [0, 1]
+
+models:
+  - name: qwen3.5-0.8b
+    model_id: Qwen/Qwen3.5-0.8B
+    max_new_tokens: 100
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_new_tokens: 100
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_new_tokens: 100
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_new_tokens: 100
+
+tasks:
+  - {task: associative_inference, datasets: [tokens], token_pools: [natural, scrambled], item_lengths: [8], pair_types: [image],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 2500, 5250], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [natural, scrambled], item_lengths: [8], pair_types: [word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 1637], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [natural, scrambled], item_lengths: [64], pair_types: [image],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 900], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [natural, scrambled], item_lengths: [64], pair_types: [word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 1150], n_trials: 50}

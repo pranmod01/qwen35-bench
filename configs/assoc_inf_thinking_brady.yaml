@@ -1,0 +1,64 @@
+# Associative inference, thinking on (2026-11-19). THINGS-256 is in configs/assoc_inf_thinking_things256.yaml,
+# same run_name.
+#
+# Same task settings as configs/assoc_inf_final_brady.yaml (the no-thinking final: cue_turn, three probes,
+# balanced sides), on a reduced grid with thinking enabled, as configs/recognition_thinking_brady.yaml:
+# budget 12,288, Qwen's recommended sampling seeded per trial ("s:i"), a trace that hits the budget is
+# force-closed and still scored (`thinking_frac_budget` reports the rate). No loop stop, as in the other tasks.
+# The 0.8B is left out: its traces looped even at n=5 (configs/thinking_smoke.yaml).
+#
+# Grid: the other tasks' thinking runs stop at n=500 study images (traces stop finishing there). Here 100
+# chains is 400 (image) / 300 (word) study images, the largest rung of the final grid under that cap.
+#
+# The RunPod 27B thinking cells (results/runpod_import/assoc_think_27b: inference only, 2/5/25 chains,
+# seed 0) used random sides, so they are not these cells; they stay a separate comparison.
+#
+#     X="--partition=burst --exclude=ins047,ins081,ins082,ins091,ins092 --time=48:00:00"
+#     sbatch $X --gres=gpu:1 scripts/bench.sbatch configs/assoc_inf_thinking_brady.yaml --model qwen3.5-2b  (also 4b, 9b)
+#     sbatch $X --gres=gpu:2 --mem=128G scripts/bench.sbatch configs/assoc_inf_thinking_brady.yaml --model qwen3.5-27b
+
+run_name: assoc_inf_final_thinking
+
+output_dir: results
+
+seeds: [0, 1]
+
+thinking: &thinking
+  enabled: true
+  budget: 12288
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+
+models:
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+    device_map: auto
+
+tasks:
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [image, word]
+    probe_types: [inference, direct_ab, direct_bc]
+    n_chains: [2, 5, 25, 100]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 50

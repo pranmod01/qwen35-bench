@@ -1,0 +1,36 @@
+# Associative inference on token items, full run, L=1 (single-token items), clean pool (2026-11-21).
+# Design, grid sizing and hardware in configs/tokens/assoc_inf_L8.yaml; same run_name `tokens_full`.
+# Image chains to 13,500 (18 tokens a chain, ~243k); word chains to the 1,637-word pool (~38k tokens).
+#
+#     X="--partition=burst --exclude=ins047,ins081,ins082,ins091,ins092 --time=48:00:00 --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True"
+#     sbatch $X --gres=gpu:A6000:1 scripts/bench.sbatch configs/tokens/assoc_inf_L1.yaml --model qwen3.5-0.8b
+#     sbatch $X --gres=gpu:2 --mem=96G scripts/bench.sbatch configs/tokens/assoc_inf_L1.yaml --model qwen3.5-2b  (4b: --mem=128G)
+#     sbatch $X --gres=gpu:A6000:3 --mem=128G scripts/bench.sbatch configs/tokens/assoc_inf_L1.yaml --model qwen3.5-9b
+
+run_name: tokens_full
+
+output_dir: results
+
+seeds: [0, 1]
+
+models:
+  - name: qwen3.5-0.8b
+    model_id: Qwen/Qwen3.5-0.8B
+    max_new_tokens: 100
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_new_tokens: 100
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_new_tokens: 100
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_new_tokens: 100
+
+tasks:
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [1], pair_types: [image],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 2500, 5000, 10000, 13500], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [1], pair_types: [word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 1637], n_trials: 50}

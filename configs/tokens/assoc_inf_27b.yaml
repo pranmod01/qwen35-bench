@@ -1,0 +1,42 @@
+# Associative inference on token items, 27B, clean pool, all four lengths on a capped grid (2026-11-21).
+# Same run_name `tokens_full` and cells as configs/tokens/assoc_inf_L{1,8,64,256}.yaml up to the cap, as
+# configs/tokens/full_L*_27b.yaml do for the other tasks: the R6000 crashed near 238k tokens, so the 27B stops at
+# ~165k (chain costs in configs/tokens/assoc_inf_L8.yaml):
+#   L1 image 5,000 (~90k; the next rung, 10,000, is ~180k)   word 1,637 (all)
+#   L8 image 2,500 (~115k)                                   word 1,637 (all, ~72k)
+#   L64 image 500 (~135k)                                    word 500 (~106k; 1,000 would be ~212k)
+#   L256 image 100 (~104k)                                   word 100 (~79k; 250 would be ~197k)
+#
+#     sbatch --partition=burst --nodelist=ins046 --time=48:00:00 --gres=gpu:R6000:4 --mem=96G \
+#            --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True scripts/bench.sbatch configs/tokens/assoc_inf_27b.yaml
+#   (resubmit with --dependency=afterany:<prev> on timeout)
+
+run_name: tokens_full
+
+output_dir: results
+
+seeds: [0, 1]
+
+models:
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_new_tokens: 100
+    device_map: auto
+    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # card 0 also carries the hidden states
+
+tasks:
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [1], pair_types: [image],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 2500, 5000], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [1, 8], pair_types: [word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 1637], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [8], pair_types: [image],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500, 1000, 2500], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [64], pair_types: [image, word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100, 250, 500], n_trials: 50}
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [256], pair_types: [image, word],
+     probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn], balanced_sides: true,
+     n_chains: [2, 5, 25, 100], n_trials: 50}

@@ -1,0 +1,52 @@
+# Associative inference, thinking on, THINGS at 256 px (2026-11-19). Design and rationale in
+# configs/assoc_inf_thinking_brady.yaml; same run_name.
+#
+#     X="--partition=burst --exclude=ins047,ins081,ins082,ins091,ins092 --time=48:00:00"
+#     sbatch $X --gres=gpu:1 scripts/bench.sbatch configs/assoc_inf_thinking_things256.yaml --model qwen3.5-2b-img256  (also 4b, 9b)
+#     sbatch $X --gres=gpu:2 --mem=128G scripts/bench.sbatch configs/assoc_inf_thinking_things256.yaml --model qwen3.5-27b-img256
+
+run_name: assoc_inf_final_thinking
+
+output_dir: results
+
+seeds: [0, 1]
+
+thinking: &thinking
+  enabled: true
+  budget: 12288
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+
+models:
+  - name: qwen3.5-2b-img256
+    model_id: Qwen/Qwen3.5-2B
+    max_image_size: 256
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-4b-img256
+    model_id: Qwen/Qwen3.5-4B
+    max_image_size: 256
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-9b-img256
+    model_id: Qwen/Qwen3.5-9B
+    max_image_size: 256
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-27b-img256
+    model_id: Qwen/Qwen3.5-27B
+    max_image_size: 256
+    max_new_tokens: 100
+    thinking: *thinking
+    device_map: auto
+
+tasks:
+  - task: associative_inference
+    datasets: [things]
+    pair_types: [image, word]
+    probe_types: [inference, direct_ab, direct_bc]
+    n_chains: [2, 5, 25, 100]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 50

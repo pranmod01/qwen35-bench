@@ -1,0 +1,54 @@
+# Associative inference on token items: format gate (2026-11-21), before any token grid.
+#
+# The token version (tokens/stimuli.assoc_inference_trials) swaps every image for a token item: `image` pairs are
+# item-item (A, B, C all items), `word` pairs item-word (C a word from the task's pool). Same probes, foils, layout
+# and balanced sides as the image finals (configs/assoc_inf_final_brady.yaml), "image" read as "item".
+#
+# Gate, as for images (configs/assoc_inf_ab.yaml): a (model, pair_type) is read as memory only if direct_ab and
+# direct_bc are above chance (95% Wilson lower bound > 0.5) at 2 and 5 chains and neither is flagged BIAS by
+# bench.summarize. Only then is its `inference` curve read, and a token grid (item lengths x pools x chains) proposed.
+# One layout, `cue_turn` (the image finals' layout); the others are tried only if it fails everywhere.
+# Clean (random-ID) pool at L=8, the length every token task reports; natural/scrambled come after the gate.
+#
+# Prediction written before running: direct_bc for `word` passes for the 4B/9B (item-word binding is what token PAM
+# shows these models do); item-item direct_ab is the open question, as image-image was.
+#
+#     X="--partition=short --account=zgroup --exclude=ins047,ins081,ins082,ins091,ins092 --time=8:00:00"
+#     sbatch $X --gres=gpu:1 scripts/bench.sbatch configs/tokens/assoc_inf_gate.yaml --model qwen3.5-0.8b  (also 2b, 4b, 9b)
+#     sbatch $X --gres=gpu:2 --mem=128G scripts/bench.sbatch configs/tokens/assoc_inf_gate.yaml --model qwen3.5-27b
+
+run_name: tokens_assoc_inf_gate
+
+output_dir: results
+
+seeds: [0]
+
+models:
+  - name: qwen3.5-0.8b
+    model_id: Qwen/Qwen3.5-0.8B
+    max_new_tokens: 100
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_new_tokens: 100
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_new_tokens: 100
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_new_tokens: 100
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_new_tokens: 100
+    device_map: auto
+
+tasks:
+  - task: associative_inference
+    datasets: [tokens]
+    token_pools: [clean]
+    item_lengths: [8]
+    pair_types: [image, word]
+    probe_types: [inference, direct_ab, direct_bc]
+    n_chains: [2, 5, 25]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 50

@@ -15,13 +15,32 @@ if both direct probes rise above chance with balanced answers.
 Sized in chains, not images: an `image` episode puts 4 images per chain in the study turn (A,B then
 B,C) and a `word` episode 3. `n_images` is carried alongside `n_chains` so the dataset/capacity check
 and the cross-task x-axis both work in images.
+
+`balanced_sides: true` in the task config puts the correct option on side 1 in exactly half of each
+cell's trials (ported 2026-11-19 from the RunPod `counterbalance_sides` option, which the 27B list-size
+sweep used): the 27B answers "2" on ~70% of inference trials, so with random sides raw accuracy moves with
+the draw. Episodes, tested chains and foils are unchanged; only the two options are swapped where needed.
+
+Thinking runs the same way as afc_recognition: one trace per trial, seeded "<seed>:<trial>", which the
+forced choice and the free reply both follow.
+
+The `tokens` dataset (2026-11-21) swaps every image for a token item (tokens/stimuli.assoc_inference_trials):
+`image` pairs are item-item, `word` pairs item-word, with the same probes, foils and layouts, "image" read as
+"item" in the wording. It takes `item_lengths` and `token_pools` like the other token tasks.
 """
+import json
 import random
 
+from bench.tasks.afc_recognition_eval import token_variants
+from bench.tasks.thinking import thinking_metrics, thinking_record
 from src.metrics import calculate_associative_inference_metrics
 from tasks.associative_inference import AssociativeInferenceTask
+from tokens import stimuli as token_stimuli
 
 NAME = "associative_inference"
+
+# The task's own word pool, which the token `word` episodes draw C from too.
+WORDPOOL = "memory_datasets/wasnorm_wordpool.txt"
 
 IMAGES_PER_CHAIN = {"image": 4, "word": 3}
 
@@ -36,12 +55,22 @@ MAX_CHAINS = {
 
 # THINGS builds its dataset with exactly the categories a chain count needs, so a 1-chain episode has
 # no spare image for the foil the degenerate case requires and raises. Brady loads all 2,400 anyway.
-MIN_CHAINS = {"Brady2008": 1, "things": 2}
+MIN_CHAINS = {"Brady2008": 1, "things": 2, token_stimuli.DATASET: 1}
+
+
+def load_wordpool():
+    with open(WORDPOOL) as f:
+        return [line.strip() for line in f if line.strip()]
 
 
 def max_n_images(condition):
-    key = (condition["dataset"], condition["pair_type"])
-    return MAX_CHAINS[key] * IMAGES_PER_CHAIN[condition["pair_type"]]
+    pair_type = condition["pair_type"]
+    if condition["dataset"] == token_stimuli.DATASET:
+        # Every token is used once per episode: 3 items per chain for `image`, 2 plus a distinct word for `word`.
+        items = token_stimuli.max_items(condition["token_pool"], condition["item_length"])
+        chains = items // 3 if pair_type == "image" else min(items // 2, len(load_wordpool()))
+        return chains * IMAGES_PER_CHAIN[pair_type]
+    return MAX_CHAINS[(condition["dataset"], pair_type)] * IMAGES_PER_CHAIN[pair_type]
 
 
 def min_n_images(condition):
@@ -61,12 +90,17 @@ def expand_conditions(task_cfg):
             "n_images": n_chains * IMAGES_PER_CHAIN[pair_type],
             "prompt": prompt,
             "n_trials": task_cfg.get("n_trials", 10),
+            # Optional, and absent unless set, so earlier result filenames still match.
+            **({"balanced_sides": True} if task_cfg.get("balanced_sides") else {}),
+            **stimulus,
         }
         for dataset in task_cfg["datasets"]
         for pair_type in task_cfg["pair_types"]
         for probe in task_cfg.get("probe_types", ["inference"])
         for n_chains in task_cfg["n_chains"]
         for prompt in prompts_from(task_cfg)
+        # item_length and token_pool for the tokens dataset, nothing for images.
+        for stimulus in (token_variants(task_cfg) if dataset == token_stimuli.DATASET else [{}])
     ]
 
 
@@ -111,6 +145,10 @@ def prompts_from(task_cfg):
 
 
 def build_messages(evaluator, study_sequence, study_prompt, probe, prompt):
+    # One stimulus as content entries: an image, or a token item behind its separator (tokens/stimuli.encode).
+    def enc(item):
+        return token_stimuli.encode(evaluator, item)
+
     study_content = [{"type": "text", "text": study_prompt}]
     for pair in study_sequence:
         # vision-memory's label, "(AB pair)" / "(BC pair)": it separates pairs and also says which
@@ -118,14 +156,14 @@ def build_messages(evaluator, study_sequence, study_prompt, probe, prompt):
         # role cue (found in the 2026-10-05 port audit).
         study_content.append({"type": "text", "text": f"({pair['pair_type']} pair)"})
         if "images" in pair:
-            study_content += [evaluator._encode_image(img) for img in pair["images"]]
+            study_content += [entry for img in pair["images"] for entry in enc(img)]
         else:
-            study_content.append(evaluator._encode_image(pair["image"]))
+            study_content += enc(pair["image"])
             study_content.append({"type": "text", "text": f"Word: {pair['word']}"})
 
     option_kind = "image" if "images" in probe else "word"
     question_text = {"type": "text", "text": question(prompt, probe["probe"], option_kind)}
-    cue = evaluator._encode_image(probe["cue_image"])
+    cue = enc(probe["cue_image"])
 
     def options(labeled=False):
         if option_kind == "word":
@@ -133,9 +171,9 @@ def build_messages(evaluator, study_sequence, study_prompt, probe, prompt):
         if labeled:
             content = []
             for k, img in enumerate(probe["images"], 1):
-                content += [{"type": "text", "text": f"Image {k}:"}, evaluator._encode_image(img)]
+                content += [{"type": "text", "text": f"Image {k}:"}] + enc(img)
             return content
-        return [evaluator._encode_image(img) for img in probe["images"]]
+        return [entry for img in probe["images"] for entry in enc(img)]
 
     messages = [
         {"role": "user", "content": study_content},
@@ -143,21 +181,48 @@ def build_messages(evaluator, study_sequence, study_prompt, probe, prompt):
     ]
     if prompt == "original":
         messages.append({"role": "user",
-                         "content": [{"type": "text", "text": "Cue image:"}, cue, question_text] + options()})
+                         "content": [{"type": "text", "text": "Cue image:"}] + cue + [question_text] + options()})
     elif prompt == "cue_turn":
         # The cue gets its own turn so the question turn holds only the two options.
         messages += [
-            {"role": "user", "content": [{"type": "text", "text": "Here is the cue image."}, cue]},
+            {"role": "user", "content": [{"type": "text", "text": "Here is the cue image."}] + cue},
             {"role": "assistant", "content": "I have looked at the cue image."},
             {"role": "user", "content": [question_text] + options()},
         ]
     elif prompt == "labeled":
         messages.append({"role": "user",
-                         "content": [{"type": "text", "text": "Cue image:"}, cue]
+                         "content": [{"type": "text", "text": "Cue image:"}] + cue
                                     + options(labeled=True) + [question_text]})
     else:
         raise ValueError(f"unknown prompt {prompt!r}; expected one of {sorted(PROMPTS)}")
+    if isinstance(probe["cue_image"], token_stimuli.TokenItem):
+        messages = token_wording(messages)
     return messages
+
+
+def token_wording(messages):
+    """The image wording read as "item", and a newline before any text that follows a token item.
+
+    A token item has a separator before it but no closing boundary (an image has <|vision_end|>), so without
+    the newline a following pair label or "Word: X" would run straight on from the item's last token, the
+    problem paired associates' `sandwich` layout fixes the same way (bench/tasks/pam_eval.py).
+    """
+    items = [token_stimuli.TokenItem(())]      # any TokenItem: reword() only checks the type
+    out = []
+    for msg in messages:
+        if isinstance(msg["content"], str):
+            out.append({**msg, "content": token_stimuli.reword(msg["content"], items)})
+            continue
+        content = []
+        for entry in msg["content"]:
+            if entry.get("type") == "text":
+                text = token_stimuli.reword(entry["text"], items)
+                if content and content[-1].get("type") == "tokens":
+                    text = "\n" + text
+                entry = {**entry, "text": text}
+            content.append(entry)
+        out.append({**msg, "content": content})
+    return out
 
 
 def swap_options(correct, foil, rng):
@@ -204,17 +269,47 @@ def make_probe(trial_data, probe_type, rng):
             "metadata": {"chain_index": chain, "foil_chain_index": foil}}
 
 
+def balanced_sides(condition, seed):
+    """Target sides for a cell's trials: half 1, half 2 (an odd one drawn at random), shuffled.
+
+    Seeded from the condition without its `balanced_sides` key, so the sides are the ones the RunPod
+    `counterbalance_sides` option drew and its 27B cells reproduce here.
+    """
+    key = {k: v for k, v in condition.items() if k != "balanced_sides"}
+    rng = random.Random("sides:" + json.dumps({"seed": seed, **key}, sort_keys=True))
+    n = condition["n_trials"]
+    sides = [1, 2] * (n // 2) + ([rng.choice([1, 2])] if n % 2 else [])
+    rng.shuffle(sides)
+    return sides
+
+
+def put_target_on(probe, side):
+    """The probe with its two options swapped if its target is not on `side`."""
+    swapped = probe["target"] != side
+    if swapped:
+        key = "images" if "images" in probe else "options"
+        probe = {**probe, key: list(reversed(probe[key])), "target": side}
+    return {**probe, "metadata": {**probe.get("metadata", {}), "side_swapped": swapped}}
+
+
 def choice_metrics(trials):
     n = len(trials)
     if not n:
         return {}
     bare = sum((t["free_response"] or "").strip().rstrip(".") in ("1", "2") for t in trials)
-    return {
+    metrics = {
         "free_text_bare_digit": bare / n,
         "mean_p_chosen": sum(max(t["choice_probs"].values()) for t in trials) / n,
         "mean_choice_mass": sum(t["choice_mass"] for t in trials) / n,
         "frac_low_mass": sum(t["choice_mass"] < 0.9 for t in trials) / n,
     }
+    # Mean of the per-side accuracies: what raw accuracy would be with no side bias in the draw.
+    by_side = {}
+    for t in trials:
+        by_side.setdefault(t["target"], []).append(t["correct"])
+    if set(by_side) == {1, 2}:
+        metrics["balanced_accuracy"] = sum(sum(v) / len(v) for v in by_side.values()) / 2
+    return metrics
 
 
 def run(evaluator, condition, seed):
@@ -222,36 +317,41 @@ def run(evaluator, condition, seed):
     pair_type = condition["pair_type"]
     random.seed(seed)
 
-    # Study images, the cue, and the option images where the options are images.
-    n_prompt_images = condition["n_images"] + (3 if pair_type == "image" else 1)
-    def episode():
-        return AssociativeInferenceTask(
-            dataset_name=condition["dataset"],
-            n_trials=n_chains * 2,      # the task splits this into AB and BC pairs
-            pair_type=pair_type,
-        ).get_trials()
+    # No capacity probe, as in recognition, serial order and PAM: an out-of-memory trial fails the run,
+    # which the runner records and retries. The probe also cannot run with thinking on (it has no trace).
+    if condition["dataset"] == token_stimuli.DATASET:
+        pool = token_stimuli.build_pool(evaluator.processor.tokenizer, condition["token_pool"])
+        words = load_wordpool()
 
-    # Built before the probe so the probe uses a real stimulus, then reused as the first trial.
-    first_episode = episode()
-    first_pair = first_episode["study_sequence"][0]
-    sample = first_pair["images"][0] if "images" in first_pair else first_pair["image"]
-    if not evaluator.check_image_capacity(n_prompt_images, sample_image=sample):
-        return {"skipped": f"model rejected {n_prompt_images} images in one request"}
+        def episode():
+            return token_stimuli.assoc_inference_trials(pool, n_chains, condition["item_length"], pair_type, words)
+    else:
+        def episode():
+            return AssociativeInferenceTask(
+                dataset_name=condition["dataset"],
+                n_trials=n_chains * 2,      # the task splits this into AB and BC pairs
+                pair_type=pair_type,
+            ).get_trials()
 
+    sides = balanced_sides(condition, seed) if condition.get("balanced_sides") else None
     trials = []
     for i in range(condition["n_trials"]):
-        trial_data = first_episode if i == 0 else episode()
+        trial_data = episode()
         # Probe draws use their own per-trial stream, so the episodes and the tested chain are the same
         # for every probe type and the inference/direct accuracies compare trial for trial.
         probe = make_probe(trial_data, condition["probe"], random.Random(f"{seed}:{i}"))
+        if sides:
+            probe = put_target_on(probe, sides[i])
 
         messages = build_messages(
             evaluator, trial_data["study_sequence"], trial_data["study_prompt"],
             probe, condition["prompt"],
         )
-        forced = evaluator.score_choices(messages)
+        # None with thinking off; otherwise one trace that both the forced and the free answer follow.
+        thought = evaluator.think(messages, f"{seed}:{i}")
+        forced = evaluator.score_choices(messages, thought=thought)
         reported = int(forced["choice"])
-        free = evaluator._call_api(messages)
+        free = evaluator._call_api(messages, thought=thought)
 
         trials.append({
             "trial": i,
@@ -263,8 +363,10 @@ def run(evaluator, condition, seed):
             "top_tokens": forced["top_tokens"],
             "free_response": free,
             "metadata": probe["metadata"],
+            **({"thinking": thinking_record(thought)} if thought else {}),
         })
 
     metrics = calculate_associative_inference_metrics(trials)
     metrics.update(choice_metrics(trials))
+    metrics.update(thinking_metrics(trials))
     return {"trials": trials, "metrics": metrics}

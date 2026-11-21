@@ -694,8 +694,9 @@ where they are at chance, which does not change the reading.
   have exceeded the context and skipped conditions that fit. The check only ever caught out-of-memory,
   never context overflow, and the ceilings are now known in advance (see "Largest study list per
   task"), so it was removed rather than fixed; an OOM now fails the run, which the runner records and
-  retries, and it frees the GPU cache after a failure. MST, color memory and associative inference keep
-  their (fixed) check. Episodes are unchanged: re-running the wrappers reproduced saved trials exactly
+  retries, and it frees the GPU cache after a failure. MST and color memory keep their (fixed) check;
+  associative inference dropped it on 2026-11-19, when it gained thinking (the probe cannot run with
+  thinking on), so `peak_gpu_gb` on its cells before that date is the probe's peak. Episodes are unchanged: re-running the wrappers reproduced saved trials exactly
   (50/50 in six cells). A consequence for existing results: **`peak_gpu_gb` on Brady cells of these
   three tasks is the probe's peak, not the trial's** -- Brady n=500 records the same peak as THINGS
   n=500. Use THINGS cells or the capacity probes for memory estimates.

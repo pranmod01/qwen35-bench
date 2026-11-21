@@ -1,0 +1,45 @@
+# Associative inference on token items, thinking on, clean pool, L=1/8/64/256 (2026-11-21). The counterpart of
+# configs/tokens/full_L*_thinking.yaml: same run_name `tokens_full_thinking`, decoding (budget 12,288, Qwen's
+# thinking sampling, seeded "s:i"), models 2B-9B (the 0.8B looped at n=5; the 27B token thinking runs are item 83).
+#
+# Those configs cap the study list at 500 items, because past it traces stop finishing and the cell measures the
+# budget. Here 100 chains is 400 (image) / 300 (word) study items, the largest rung under that cap, so the grid
+# is the off grid's 2/5/25/100 at every length. Report `thinking_frac_budget` next to accuracy.
+#
+# Cost: the other token thinking cells took 5-9 h per 50-trial cell at the top of the grid; one job per model and
+# length, chained with --dependency=afterany:<prev> on timeout.
+#
+#     X="--partition=burst --exclude=ins037,ins046,ins047,ins058,ins081,ins082,ins091,ins092 --time=48:00:00"
+#     for M in 2b 4b 9b; do sbatch $X --gres=gpu:1 scripts/bench.sbatch configs/tokens/assoc_inf_thinking.yaml --model qwen3.5-$M; done
+
+run_name: tokens_full_thinking
+
+output_dir: results
+
+seeds: [0, 1]
+
+thinking: &thinking
+  enabled: true
+  budget: 12288
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+
+models:
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_new_tokens: 100
+    thinking: *thinking
+
+tasks:
+  - {task: associative_inference, datasets: [tokens], token_pools: [clean], item_lengths: [1, 8, 64, 256],
+     pair_types: [image, word], probe_types: [inference, direct_ab, direct_bc], prompts: [cue_turn],
+     balanced_sides: true, n_chains: [2, 5, 25, 100], n_trials: 50}

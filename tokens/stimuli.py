@@ -212,6 +212,72 @@ def pam_trials(pool_ids, n_pairs, item_length, wordpool):
     }
 
 
+ASSOC_STUDY_PROMPTS = {
+    # tasks/associative_inference.py's wording; bench/tasks/associative_inference_eval.py rewords "image" to "item".
+    "image": ("Remember these pairs, and pay attention to hidden connections between them. First you will see a "
+              "sequence of image-image pairs. Then you will be tested on your memory for connections between items."),
+    "word": ("Remember these pairs, and pay attention to hidden connections between them. First you will see a "
+             "sequence of image-image or image-word pairs. Then you will be tested on your memory for connections "
+             "between items."),
+}
+
+
+def assoc_inference_trials(pool_ids, n_chains, item_length, pair_type, wordpool):
+    """One associative-inference episode: study every A-B pair, then every B-C pair, as in tasks/associative_inference.py.
+
+    The token version of AssociativeInferenceTask.get_trials, with the same dict shape so the adapter builds both
+    alike. `image`: A, B and C are token items (3 per chain). `word`: A and B are items and C is a word from the
+    task's word pool. test_phase holds one inference probe (cue A, options C vs another chain's C) per chain, in
+    chain order; with one chain the foil is an extra unstudied item (or word), as the image task's fallback.
+    """
+    if pair_type not in ASSOC_STUDY_PROMPTS:
+        raise ValueError(f"pair_type must be one of {sorted(ASSOC_STUDY_PROMPTS)}, not {pair_type!r}")
+    per_chain = 3 if pair_type == "image" else 2
+    extra = 1 if n_chains == 1 and pair_type == "image" else 0
+    items = sample_items(pool_ids, per_chain * n_chains + extra, item_length)
+    a, b = items[:n_chains], items[n_chains:2 * n_chains]
+    if pair_type == "image":
+        c = items[2 * n_chains:3 * n_chains]
+        fallback = items[-1] if extra else None
+    else:
+        if n_chains + (n_chains == 1) > len(wordpool):
+            raise ValueError(f"{n_chains} chains need {n_chains} distinct words, the pool has {len(wordpool)}")
+        words = random.sample(wordpool, n_chains + (1 if n_chains == 1 else 0))
+        c, fallback = words[:n_chains], (words[-1] if n_chains == 1 else None)
+
+    def meta(role, k):
+        return {"role": role, "chain_index": k}
+
+    study = [{"images": [a[k], b[k]], "pair_type": "AB",
+              "metadata": {"chain_index": k, "left_role": "A", "right_role": "B",
+                           "left_ids": list(a[k].ids), "right_ids": list(b[k].ids)}} for k in range(n_chains)]
+    for k in range(n_chains):
+        meta_bc = {"chain_index": k, "left_role": "B", "right_role": "C", "left_ids": list(b[k].ids)}
+        if pair_type == "image":
+            study.append({"images": [b[k], c[k]], "pair_type": "BC",
+                          "metadata": {**meta_bc, "right_ids": list(c[k].ids)}})
+        else:
+            study.append({"image": b[k], "word": c[k], "pair_type": "BC",
+                          "metadata": {**meta_bc, "right_word": c[k]}})
+
+    test_phase = []
+    for k in range(n_chains):
+        others = [j for j in range(n_chains) if j != k]
+        foil_chain = random.choice(others) if others else None
+        foil = c[foil_chain] if foil_chain is not None else fallback
+        target = 1 if random.random() < 0.5 else 2
+        options = [c[k], foil] if target == 1 else [foil, c[k]]
+        test_phase.append({
+            "cue_image": a[k],
+            ("images" if pair_type == "image" else "options"): options,
+            "target": target,
+            "metadata": {"chain_index": k, "cue_item": {**meta("A", k), "ids": list(a[k].ids)},
+                         "correct_option": meta("C", k),
+                         "foil_option": meta("C", foil_chain) if foil_chain is not None else meta("foil_C", None)},
+        })
+    return {"study_prompt": ASSOC_STUDY_PROMPTS[pair_type], "study_sequence": study, "test_phase": test_phase}
+
+
 # Serial lags covered by each of tasks/serial_order_memory.lag_bin's bins; the last is open-ended.
 LAG_BINS = [(1, 1), (2, 3), (4, 10), (11, 100), (101, None)]
 

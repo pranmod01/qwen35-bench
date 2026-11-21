@@ -1,0 +1,73 @@
+# Associative inference, final runs: Brady, every model, 2 chains to the dataset limit (2026-11-19).
+# THINGS at 256 px is in configs/assoc_inf_final_things256.yaml, same run_name. Thinking on is
+# configs/assoc_inf_thinking_{brady,things256}.yaml.
+#
+# Layout `cue_turn`: the 27B passed the gate (configs/assoc_inf_ab.yaml) in all three layouts and the
+# RunPod 27B list-size sweep used `cue_turn`; no layout passed for the 2B/4B, so for them (and the 9B,
+# whose inference is at chance) the inference curve is read only next to its direct_ab/direct_bc curves.
+# All three probes, so every cell can be checked against the gate.
+#
+# `balanced_sides`: the correct option is on side 1 in exactly half of each cell's trials (the 27B answers
+# "2" on ~70% of inference trials). Same draw as the RunPod `counterbalance_sides` option, so the 27B
+# seed-0 cells imported from the RunPod sweep (results/runpod_import/assoc_ladder_27b) are these cells.
+#
+# Chains: image pairs take 4 study images per chain (Brady limit 800), word pairs 3 (limit 1,200).
+# Prompt lengths on the 27B: 800 image chains ~218k tokens (124 GB peak on one H200), 1,200 word chains
+# ~253k (135 GB). The R6000 crashed near 238k tokens (configs/tokens/full_L64_27b.yaml), so the 27B's
+# word 1,200 seed-1 cell may not run here; its seed 0 is the RunPod cell.
+#
+# 2 seeds x 50 = 100 trials per cell, as for recognition, serial order and PAM.
+#
+#     X="--partition=burst --exclude=ins047,ins081,ins082,ins091,ins092 --time=48:00:00"
+#     sbatch $X --gres=gpu:1 scripts/bench.sbatch configs/assoc_inf_final_brady.yaml --model qwen3.5-0.8b  (also 2b, 4b)
+#     sbatch $X --gres=gpu:R6000:1 scripts/bench.sbatch configs/assoc_inf_final_brady.yaml --model qwen3.5-9b
+#     sbatch --partition=burst --nodelist=ins046 --time=48:00:00 --gres=gpu:R6000:4 --mem=96G \
+#            --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True scripts/bench.sbatch configs/assoc_inf_final_brady.yaml --model qwen3.5-27b
+
+run_name: assoc_inf_final
+
+output_dir: results
+
+seeds: [0, 1]
+
+models:
+  - name: qwen3.5-0.8b
+    model_id: Qwen/Qwen3.5-0.8B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_image_size: 512
+    max_new_tokens: 100
+    device_map: auto
+    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # 4 x R6000 on ins046; card 0 also carries the vision encoder
+
+tasks:
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [image]
+    probe_types: [inference, direct_ab, direct_bc]
+    n_chains: [2, 5, 25, 100, 250, 500, 800]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 50
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [word]
+    probe_types: [inference, direct_ab, direct_bc]
+    n_chains: [2, 5, 25, 100, 250, 500, 800, 1200]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 50

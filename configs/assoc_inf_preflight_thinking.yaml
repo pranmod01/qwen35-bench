@@ -1,0 +1,54 @@
+# Preflight for configs/assoc_inf_thinking_{brady,things256}.yaml (2026-11-21): the new thinking path in
+# bench/tasks/associative_inference_eval.py, two inference trials per model at the largest thinking cell on
+# Brady (100 chains; THINGS-256 at 100 chains is a shorter prompt). Check that each trial carries a `thinking`
+# record, the trace lengths, thinking_frac_budget and elapsed_s (for the full runs' time limits).
+#
+#     S="--partition=short --account=zgroup --exclude=ins047,ins081,ins082,ins091,ins092 --time=6:00:00"
+#     sbatch $S --gres=gpu:1 scripts/bench.sbatch configs/assoc_inf_preflight_thinking.yaml --model qwen3.5-2b  (also 4b, 9b)
+#     sbatch $S --gres=gpu:2 --mem=128G scripts/bench.sbatch configs/assoc_inf_preflight_thinking.yaml --model qwen3.5-27b
+
+run_name: assoc_inf_preflight_thinking
+
+output_dir: results
+
+seeds: [0]
+
+thinking: &thinking
+  enabled: true
+  budget: 12288
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+
+models:
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_image_size: 512
+    max_new_tokens: 100
+    thinking: *thinking
+    device_map: auto
+
+tasks:
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [image, word]
+    probe_types: [inference]
+    n_chains: [100]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 2

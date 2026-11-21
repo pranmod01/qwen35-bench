@@ -1,0 +1,58 @@
+# Preflight for configs/assoc_inf_final_brady.yaml (2026-11-21): one inference trial per model at the two largest
+# cells (image 800 chains ~218k tokens on the 27B, word 1,200 ~253k), same model blocks and task settings, its
+# own run_name so nothing pools with the finals. Read peak_gpu_gb, error and elapsed_s per model before
+# submitting the full runs. The 27B's seed-0 cells already ran on an H200 (124 / 135 GB); this checks 4 x R6000.
+#
+#     S="--partition=short --account=zgroup --exclude=ins047,ins081,ins082,ins091,ins092 --time=4:00:00"
+#     sbatch $S --gres=gpu:1 scripts/bench.sbatch configs/assoc_inf_preflight_brady.yaml --model qwen3.5-0.8b  (also 2b)
+#     sbatch $S --gres=gpu:R6000:1 scripts/bench.sbatch configs/assoc_inf_preflight_brady.yaml --model qwen3.5-4b  (also 9b)
+#     sbatch $S --nodelist=ins046 --gres=gpu:R6000:4 --mem=96G --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True \
+#            scripts/bench.sbatch configs/assoc_inf_preflight_brady.yaml --model qwen3.5-27b
+
+run_name: assoc_inf_preflight
+
+output_dir: results
+
+seeds: [0]
+
+models:
+  - name: qwen3.5-0.8b
+    model_id: Qwen/Qwen3.5-0.8B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-2b
+    model_id: Qwen/Qwen3.5-2B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-4b
+    model_id: Qwen/Qwen3.5-4B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-9b
+    model_id: Qwen/Qwen3.5-9B
+    max_image_size: 512
+    max_new_tokens: 100
+  - name: qwen3.5-27b
+    model_id: Qwen/Qwen3.5-27B
+    max_image_size: 512
+    max_new_tokens: 100
+    device_map: auto
+    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}
+
+tasks:
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [image]
+    probe_types: [inference]
+    n_chains: [800]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 1
+  - task: associative_inference
+    datasets: [Brady2008]
+    pair_types: [word]
+    probe_types: [inference]
+    n_chains: [1200]
+    prompts: [cue_turn]
+    balanced_sides: true
+    n_trials: 1
