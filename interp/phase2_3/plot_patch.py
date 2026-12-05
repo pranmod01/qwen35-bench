@@ -7,6 +7,8 @@ One figure per view, each a grid of task (rows) x list size (columns):
   surfaces.png   recovery for the coarse surfaces (all, M, conv, K/V), both directions
   layers.png     recovery by layer for K/V (full-attention layers), M (DeltaNet layers) and the residual at the probe;
                  the line is the mean over trials and the band the per-trial 25th-75th percentile (recovery and ld)
+  layers_trials.png  every trial's residual-at-probe recovery curve behind the mean (recovery only)
+  layers_steps.png   each trial's change in that recovery into each layer (recovery only)
   heads.png      recovery by (full-attention layer, head)
   study_span.png        recovery by layer for the residual patched over the study-list item, over every prefix
                         position after it, and at the probe (residual_at_study_span runs), with the same bands
@@ -213,6 +215,72 @@ def plot_layers(cells, out, direction="clean_to_corrupt", metric="recovery"):
     plt.close(fig)
 
 
+def trial_curves(cell, direction, surface):
+    """(layers, [trial x layer] recovery array) for one by-layer surface, trials with no clean-corrupted gap dropped."""
+    units = sorted(cell["trials"][0]["patched"][direction][surface], key=lambda u: int(u[1:]))
+    base_key, source_key = BASE_SOURCE[direction]
+    curves = []
+    for t in cell["trials"]:
+        base, source = t[f"ld_{base_key}"], t[f"ld_{source_key}"]
+        if abs(source - base) > 1e-6:
+            curves.append([(t["patched"][direction][surface][u] - base) / (source - base) for u in units])
+    return [int(u[1:]) for u in units], np.array(curves)
+
+
+def plot_layer_trials(cells, out, direction="clean_to_corrupt", surface="residual_at_probe"):
+    """Every trial's recovery-by-layer curve, to see whether the steps of the mean are each trial's steps or an
+    average of trials that jump at different layers or by different amounts. Writes layers_trials*.png (the curves)
+    and layers_steps*.png (each trial's change in recovery into each layer)."""
+    tasks, sizes, ncol = panels(cells)
+    figs = {name: plt.subplots(len(tasks), ncol, figsize=(5.8 * ncol, 2.6 * len(tasks)), squeeze=False, sharey=True)
+            for name in ("trials", "steps")}
+    rng = np.random.default_rng(0)   # jitter of the step dots only
+    for i, task in enumerate(tasks):
+        for j in range(ncol):
+            axt, axs = figs["trials"][1][i][j], figs["steps"][1][i][j]
+            if j >= len(sizes[task]):
+                axt.set_visible(False)
+                axs.set_visible(False)
+                continue
+            n = sizes[task][j]
+            cell = cells[(task, n)]
+            layers, curves = trial_curves(cell, direction, surface)
+            mark_full_layers(axt, cell)
+            for k, c in enumerate(curves):
+                axt.plot(layers, c, color="#8c8c8c", alpha=0.3, linewidth=0.7, label="one trial" if k == 0 else None)
+            axt.plot(layers, curves.mean(0), color="#222222", linewidth=1.8, label="mean over trials")
+            axt.set_ylim(-0.5, 1.5)
+            # Step into each layer: its recovery minus the previous layer's (layer 0 against the unpatched run, 0).
+            steps = np.diff(np.concatenate([np.zeros((len(curves), 1)), curves], axis=1), axis=1)
+            mark_full_layers(axs, cell)
+            for k, l in enumerate(layers):
+                axs.scatter(l + rng.uniform(-0.25, 0.25, len(curves)), steps[:, k], s=4, color="#2a78d6", alpha=0.5, linewidth=0)
+                axs.plot([l - 0.4, l + 0.4], [steps[:, k].mean()] * 2, color="#222222", linewidth=1.4)
+            axs.set_ylim(-0.5, 1.2)
+            for ax in (axt, axs):
+                ax.axhline(0, color="#888888", linewidth=0.8)
+                style(ax)
+                ax.set_title(f"{TASK_LABELS[task]}, n = {n} ({len(curves)} trials)", fontsize=9)
+            if j == 0:
+                axt.set_ylabel("recovery", fontsize=9)
+                axs.set_ylabel("change in recovery", fontsize=9)
+            if i == len(tasks) - 1:
+                axt.set_xlabel("layer (grey lines = full-attention layers)", fontsize=8)
+                axs.set_xlabel("step into layer (grey lines = full-attention layers)", fontsize=8)
+    what = {"residual_at_probe": "residual at the probe"}.get(surface, surface)
+    titles = {"trials": f"Recovery by layer for every trial, {what}, {DIRECTION_STYLE[direction][1]} (y clipped to −0.5–1.5)",
+              "steps": f"Each trial's step in recovery into each layer, {what}, "
+                       f"{DIRECTION_STYLE[direction][1]} (dot = trial, bar = mean)"}
+    for name, (fig, axes) in figs.items():
+        if name == "trials":
+            handles, labels = legend_from(axes)
+            fig.legend(handles, labels, loc="lower center", ncol=2, fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
+        fig.suptitle(titles[name], fontsize=10)
+        fig.tight_layout(rect=(0, 0.05, 1, 0.96))
+        fig.savefig(out / f"layers_{name}{DIRECTION_SUFFIX[direction]}.png", dpi=160)
+        plt.close(fig)
+
+
 def plot_heads(cells, out, direction="clean_to_corrupt", metric="recovery"):
     key, ylabel, word, suffix = METRICS[metric]
     tasks, sizes, ncol = panels(cells)
@@ -285,8 +353,17 @@ def span_curve(rec, span, suffix=""):
     return sorted(pts)
 
 
+def full_layers(cell):
+    """Full-attention layer indices; Phase 2 result files predate the "layers" field, so fall back to the layers the
+    KV_by_layer surface was patched at, which are exactly those."""
+    if cell.get("layers", {}).get("full"):
+        return cell["layers"]["full"]
+    patched = next(iter(cell["trials"][0]["patched"].values()))
+    return sorted(int(u[1:]) for u in patched.get("KV_by_layer", {}))
+
+
 def mark_full_layers(ax, cell):
-    for layer in cell.get("layers", {}).get("full", []):
+    for layer in full_layers(cell):
         ax.axvline(layer, color="#d8d8d8", linewidth=0.8, zorder=0)
 
 
@@ -363,6 +440,8 @@ def main():
     for d in directions:
         if surfaces & {"KV_by_layer", "M_by_layer"}:
             plot_layers(cells, out, direction=d, metric=args.metric)
+        if "residual_at_probe" in surfaces and args.metric == "recovery":
+            plot_layer_trials(cells, out, direction=d)
         plot_heads(cells, out, direction=d, metric=args.metric)
         if "residual_at_study_span" in surfaces:
             plot_study_span(cells, out, direction=d, metric=args.metric)

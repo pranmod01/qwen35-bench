@@ -28,6 +28,8 @@ def patch_views(cells, out, metric):
             continue
         if surfaces & {"KV_by_layer", "M_by_layer"}:
             plot_patch.plot_layers(cells, out, direction=d, metric=metric)
+        if "residual_at_probe" in surfaces and metric == "recovery":
+            plot_patch.plot_layer_trials(cells, out, direction=d)
         if "residual_at_study_span" in surfaces:
             plot_patch.plot_study_span(cells, out, direction=d, metric=metric)
             plot_patch.plot_study_span(cells, out, direction=d, metric=metric, split=True)
