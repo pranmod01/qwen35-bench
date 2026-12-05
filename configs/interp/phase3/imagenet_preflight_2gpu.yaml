@@ -14,6 +14,7 @@ model:
   model_id: Qwen/Qwen3.5-4B
   max_image_size: 256
   device_map: auto
+  vision_images_per_pass: 256          # 2026-11-29: 14067507 OOM'd card 0 in the vision tower
 
 tasks:
   - {task: afc_recognition, dataset: imagenet, n_images: [3500], n_trials: 1}

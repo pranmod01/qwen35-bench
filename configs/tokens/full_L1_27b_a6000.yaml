@@ -1,0 +1,81 @@
+# 8 x A6000 copy (2026-11-30) of configs/tokens/full_L1_27b.yaml: ins046, the only 4 x R6000 node, has been drained since 2026-11-25
+# and ins047 is in servicing. Same run_name, model name and grid, so cells pool and the runner skips whatever any
+# copy finished; only the weight split (and vision chunking, for images) differs. Short partition (12 h), so each
+# job takes a --where slice and has an afterany copy. Gated on the 27B 8 x A6000 associative-inference preflight.
+# 27B token full run, L=1, capped grid (2026-10-26). Same run_name `tokens_full` and cells as configs/tokens/full_L1.yaml
+# up to the cap, so the plots pool it with the other sizes and the 27B curve simply stops earlier.
+# The 27B cannot take its full-context cells on this cluster (2026-10-26): at 230k+ tokens one card needs more
+# than 47 GB whatever the weight split (6 x A6000, job 13544274), and two H100s fill at 164-171 GB (jobs 13498037,
+# 13562807). The same model runs 130k-token prompts on two 48 GB cards at 70 GB total, so the per-card demand grows
+# steeply above that. These configs stop the 27B at ~130k tokens; the other models' grids are unchanged.
+# Hardware (2026-10-29): three A6000s (`--gres=gpu:A6000:3`) with a per-card weight cap. Two 48 GB cards were not
+# enough even at this cap: the L40S pair exposes 44 GB a card and card 0 filled at 75-94 GB total (jobs 13679576,
+# 13679579), while the 130k-token thinking runs had fit at 78 GB only because accelerate's split happened to fall
+# right. Three cards at ~31 GB each leave room for the per-card peak; the 9B's three-card jobs placed within two days.
+#
+# Hardware (2026-11-04): moved to four RTX PRO 6000s on ins046 (`--nodelist=ins046 --gres=gpu:R6000:4`). The three-A6000
+# chain never placed in six days (burst QOS), while the n=3,500 ImageNet preflight on ins046 (job 13668822) ran clean at
+# 265-293 GB total with this split (configs/imagenet_preflight_27b_r6000.yaml).
+# Token grids stay capped (L1 <= 60k, L8 <= 10k, L64 <= 2k, L256 <= 500 items, ~165k tokens): the R6000 crashed near 238k tokens.
+#
+#     sbatch --partition=burst --nodelist=ins046 --time=48:00:00 --gres=gpu:R6000:4 --mem=96G \
+#            --export=ALL,PYTORCH_ALLOC_CONF=expandable_segments:True scripts/bench.sbatch configs/tokens/full_L1_27b.yaml
+
+run_name: tokens_full
+output_dir: results
+seeds:
+- 0
+- 1
+models:
+- name: qwen3.5-27b
+  model_id: Qwen/Qwen3.5-27B
+  max_new_tokens: 100
+  device_map: auto
+  max_memory: {0: 4GiB, 1: 9GiB, 2: 9GiB, 3: 9GiB, 4: 9GiB, 5: 9GiB, 6: 9GiB, 7: 9GiB}   # 8 x A6000; card 0 keeps the vision encoder
+tasks:
+- task: afc_recognition
+  prompts:
+  - original
+  datasets:
+  - tokens
+  foil_types:
+  - novel
+  single_foil: true
+  token_pools:
+  - clean
+  item_lengths:
+  - 1
+  n_images:
+  - 1
+  - 5
+  - 25
+  - 100
+  - 250
+  - 1000
+  - 2500
+  - 10000
+  - 27000
+  - 60000
+  n_trials: 50
+- task: serial_order
+  prompts:
+  - original
+  datasets:
+  - tokens
+  counterbalance: true
+  token_pools:
+  - clean
+  item_lengths:
+  - 1
+  n_images:
+  - 2
+  - 5
+  - 25
+  - 100
+  - 250
+  - 1000
+  - 2500
+  - 10000
+  - 27000
+  - 60000
+  n_trials: 50

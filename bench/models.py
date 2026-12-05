@@ -56,7 +56,7 @@ class Qwen35Evaluator(BaseEvaluator):
 
     def __init__(self, model_id, max_image_size=512, max_new_tokens=100,
                  dtype=torch.bfloat16, layer_variant=None, name=None, device_map="cuda", max_memory=None,
-                 thinking=None):
+                 thinking=None, vision_images_per_pass=None):
         super().__init__(model_id)
         self.max_image_size = max_image_size
         self.max_new_tokens = max_new_tokens
@@ -74,8 +74,16 @@ class Qwen35Evaluator(BaseEvaluator):
         # the 27B ran out of memory on card 0 of 2 x H100 (ImageNet, 115 GB total) and 6 x A6000 (tokens)
         # while the other cards had room. Capping card 0 moves layers, and their activations, off it.
         self.max_memory = max_memory
+        # The vision tower encodes every image of a prompt in one pass, and its activations for ~3,000 Brady
+        # images (~200k patches) fill a 48 GB card 0 on their own: the 2B-9B associative-inference preflights
+        # OOM'd there (2026-11-24) however many cards the language model had. Its attention is block-diagonal
+        # per image and everything else is per patch, so encoding a few hundred images at a time gives the
+        # same embeddings. None keeps the single pass every earlier run used.
+        self.vision_images_per_pass = vision_images_per_pass
         self.converted_layers = 0
         self._load_model()
+        if vision_images_per_pass:
+            self._chunk_vision(vision_images_per_pass)
 
     def _load_model(self):
         from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor
@@ -115,6 +123,30 @@ class Qwen35Evaluator(BaseEvaluator):
         self.think_end_id = tokenizer.convert_tokens_to_ids("</think>")
 
         print(f"Loaded {self.model_id} on {next(self.model.parameters()).device} (eos={eos})")
+
+    def _chunk_vision(self, images_per_pass):
+        """Make the model encode images `images_per_pass` at a time (see __init__).
+
+        Shadows Qwen3_5Model.get_image_features on the instance, so model(), generate() and the interp harness
+        all go through it. Only pooler_output (the merged per-image embeddings) is returned: the forward reads
+        nothing else, and keeping every chunk's pre-merge hidden states would hold on to memory for no use.
+        `del self.model.model.get_image_features` restores the class method (bench/test_vision_chunk.py)."""
+        from transformers.modeling_outputs import BaseModelOutputWithPooling
+
+        inner = self.model.model
+        single_pass = type(inner).get_image_features.__get__(inner)
+
+        def get_image_features(pixel_values, image_grid_thw=None, **kwargs):
+            patches = image_grid_thw.prod(-1).tolist()
+            embeds, start = [], 0
+            for i in range(0, len(patches), images_per_pass):
+                n = sum(patches[i:i + images_per_pass])
+                out = single_pass(pixel_values[start:start + n], image_grid_thw[i:i + images_per_pass], **kwargs)
+                embeds.extend(out.pooler_output)
+                start += n
+            return BaseModelOutputWithPooling(pooler_output=tuple(embeds))
+
+        inner.get_image_features = get_image_features
 
     def _encode_image(self, image):
         if max(image.size) > self.max_image_size:
@@ -338,4 +370,5 @@ def build_evaluator(model_cfg):
         device_map=model_cfg.get("device_map", "cuda"),
         max_memory=model_cfg.get("max_memory"),
         thinking=model_cfg.get("thinking"),
+        vision_images_per_pass=model_cfg.get("vision_images_per_pass"),
     )

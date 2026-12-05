@@ -26,16 +26,19 @@ models:
     model_id: Qwen/Qwen3.5-4B
     max_image_size: 256
     max_new_tokens: 100
+    device_map: auto                 # 2026-11-23: R6000s unavailable; 4B on 2 cards, 9B on 3
   - name: qwen3.5-9b-img256
     model_id: Qwen/Qwen3.5-9B
     max_image_size: 256
     max_new_tokens: 100
+    device_map: auto                 # 2026-11-23: R6000s unavailable; 4B on 2 cards, 9B on 3
   - name: qwen3.5-27b-img256
     model_id: Qwen/Qwen3.5-27B
     max_image_size: 256
     max_new_tokens: 100
     device_map: auto
-    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}
+    max_memory: {0: 4GiB, 1: 9GiB, 2: 9GiB, 3: 9GiB, 4: 9GiB, 5: 9GiB, 6: 9GiB, 7: 9GiB}   # 2026-11-29: 8 x A6000; 2 x H100 OOM'd card 1 (DeltaNet, ~250k tokens)
+    vision_images_per_pass: 256
 
 tasks:
   - task: associative_inference
