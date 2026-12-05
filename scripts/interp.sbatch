@@ -13,14 +13,9 @@
 set -euo pipefail
 
 MODULE="${1:?usage: sbatch scripts/interp.sbatch <python.module> [args]}"
-REPO_DIR="/insomnia001/home/pm3361/qwen35-bench"
-ZROOT="/insomnia001/depts/zgroup/zgroup_burg/zgroup/users/pm3361"
+REPO_DIR="${SLURM_SUBMIT_DIR:-$PWD}"    # submit (or run) from the repo root
 
-export HF_HOME="$ZROOT/hf_cache"
-export HF_HUB_OFFLINE=1
-export PYTHONUNBUFFERED=1
-export TRITON_CACHE_DIR="$ZROOT/triton_cache"
 
 cd "$REPO_DIR"
-source "$ZROOT/envs/qwen35/bin/activate"
+source scripts/env.sh
 python -m "$MODULE" "${@:2}"

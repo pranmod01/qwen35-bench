@@ -3,7 +3,7 @@
 # Home is quota-limited (50G), so the env, uv's cache, and uv's managed Python all live under $ZROOT.
 set -euo pipefail
 
-ZROOT="/insomnia001/depts/zgroup/zgroup_burg/zgroup/users/pm3361"
+ZROOT="${ZROOT:-/insomnia001/depts/zgroup/zgroup_burg/zgroup/users/pm3361}"   # export ZROOT on other machines
 ENV_DIR="$ZROOT/envs/qwen35"
 export UV_CACHE_DIR="$ZROOT/uv_cache"
 export UV_PYTHON_INSTALL_DIR="$ZROOT/uv_python"
