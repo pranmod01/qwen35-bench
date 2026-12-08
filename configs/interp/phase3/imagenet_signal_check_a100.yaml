@@ -1,0 +1,25 @@
+# Signal check before the full Phase 3 ImageNet grids (hippo, 2026-12-05). The 2-card A100 preflight fit (98 GB, 141 s
+# a trial) but its one recognition trial at n=3500 had clean LD = corrupt LD = -0.5, so recovery was undefined. The
+# benchmark puts the 4B at 0.54-0.62 recognition accuracy there, so some such trials are expected; this runs 6 trials
+# per task at the largest cell to see how many have a clean-corrupt LD gap worth patching. Own run_name, pools with nothing.
+#
+#     ZROOT=/local/zemel/pm3361 CUDA_VISIBLE_DEVICES=5,6 scripts/run_local.sh -m interp.phase2_3.run_patch configs/interp/phase3/imagenet_signal_check_a100.yaml
+
+run_name: phase3_imagenet_signal_check_a100
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b-img256
+  model_id: Qwen/Qwen3.5-4B
+  max_image_size: 256
+  device_map: auto
+  vision_images_per_pass: 256
+
+tasks:
+  - {task: afc_recognition, dataset: imagenet, n_images: [3500], n_trials: 6}
+  - {task: serial_order, dataset: imagenet, n_images: [3500], n_trials: 6}
+  - {task: paired_associates, dataset: imagenet, wordpool: extended, n_images: [3500], n_trials: 6}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]
+directions: [clean_to_corrupt, corrupt_to_clean]

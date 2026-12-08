@@ -1,0 +1,25 @@
+# Hardware bridge (hippo, 2026-12-05): seven finished Phase 3 Brady 4B cells rerun on an A100 80 GB, same trials and
+# surfaces, to see whether 50-trial mean recovery on an A100 matches the cells in results/interp/phase3_brady_4b
+# (run on L40/L40S, A6000 and H100). The one-trial regression (regress_4b_a100 vs regress_4b_l40) differed by a
+# median 0.01-0.02 in recovery; this checks the averages before the A100 ImageNet grid is set beside the Brady one.
+# Own run_name, so nothing pools. Compare with:
+#     python -m interp.phase0.compare_cells results/interp/phase3_brady_4b_a100_bridge results/interp/phase3_brady_4b
+#
+#     ZROOT=/local/zemel/pm3361 CUDA_VISIBLE_DEVICES=7 scripts/run_local.sh -m interp.phase2_3.run_patch configs/interp/phase3/brady_4b_a100_bridge.yaml
+
+run_name: phase3_brady_4b_a100_bridge
+output_dir: results/interp
+seeds: [0]
+
+model:
+  name: qwen3.5-4b
+  model_id: Qwen/Qwen3.5-4B
+  device_map: cuda
+
+tasks:
+  - {task: afc_recognition, dataset: Brady2008, n_images: [25, 500, 1500], n_trials: 50}
+  - {task: serial_order, dataset: Brady2008, n_images: [5, 500], n_trials: 50}
+  - {task: paired_associates, dataset: Brady2008, n_images: [25, 1000], n_trials: 50}
+
+surfaces: [all, all_M, all_conv, all_KV, M_by_layer, KV_by_layer, residual_at_probe]
+directions: [clean_to_corrupt, corrupt_to_clean]

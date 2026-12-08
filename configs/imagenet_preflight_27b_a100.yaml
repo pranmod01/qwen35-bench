@@ -1,0 +1,48 @@
+# 27B ImageNet preflight at full context, n=3,500 (~231k tokens), on four A100 80 GB (hippo, 2026-12-05). One trial per
+# task; own run_name, so the R6000 records in results/imagenet_preflight stay. Same weight split as the R6000 preflight that passed (job
+# 13668822, 265-293 GB total over 4 x 96 GB), plus vision chunking; 4 x 80 GB is untested.
+#
+#     ZROOT=/local/zemel/pm3361 CUDA_VISIBLE_DEVICES=0,1,2,3 scripts/run_local.sh configs/imagenet_preflight_27b_a100.yaml
+
+run_name: imagenet_preflight_a100   # own name: results/imagenet_preflight holds the R6000 n=3,500 records
+output_dir: results
+seeds:
+- 0
+models:
+- name: qwen3.5-27b-img256
+  model_id: Qwen/Qwen3.5-27B
+  max_new_tokens: 100
+  device_map: auto
+  max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # 4 x A100 80 GB; card 0 also carries the vision encoder and hidden states
+  vision_images_per_pass: 256      # the vision tower in passes of 256 images (bench/models.py, _chunk_vision)
+  max_image_size: 256
+tasks:
+- task: afc_recognition
+  prompts:
+  - original
+  datasets:
+  - imagenet
+  foil_types:
+  - novel
+  single_foil: true
+  n_images:
+  - 3500
+  n_trials: 1
+- task: serial_order
+  prompts:
+  - original
+  counterbalance: true
+  datasets:
+  - imagenet
+  n_images:
+  - 3500
+  n_trials: 1
+- task: paired_associates
+  prompts:
+  - sandwich
+  datasets:
+  - imagenet
+  wordpool: extended
+  n_images:
+  - 3500
+  n_trials: 1

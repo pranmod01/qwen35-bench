@@ -39,20 +39,26 @@ models:
     model_id: Qwen/Qwen3.5-2B
     max_image_size: 512
     max_new_tokens: 100
+    vision_images_per_pass: 256      # vision tower in passes of 256 images (bench/models.py, _chunk_vision)
   - name: qwen3.5-4b
     model_id: Qwen/Qwen3.5-4B
     max_image_size: 512
     max_new_tokens: 100
+    device_map: auto                 # 2026-12-05, hippo A100s: spread over the cards in CUDA_VISIBLE_DEVICES (4B: 2, 9B: 3)
+    vision_images_per_pass: 256      # vision tower in passes of 256 images (bench/models.py, _chunk_vision)
   - name: qwen3.5-9b
     model_id: Qwen/Qwen3.5-9B
     max_image_size: 512
     max_new_tokens: 100
+    device_map: auto                 # 2026-12-05, hippo A100s: spread over the cards in CUDA_VISIBLE_DEVICES (4B: 2, 9B: 3)
+    vision_images_per_pass: 256      # vision tower in passes of 256 images (bench/models.py, _chunk_vision)
   - name: qwen3.5-27b
     model_id: Qwen/Qwen3.5-27B
     max_image_size: 512
     max_new_tokens: 100
     device_map: auto
-    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # 4 x R6000 on ins046; card 0 also carries the vision encoder
+    max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # 4 cards (R6000 on ins046; A100 80 GB on hippo); card 0 also carries the vision encoder
+    vision_images_per_pass: 256      # vision tower in passes of 256 images (bench/models.py, _chunk_vision)
 
 tasks:
   - task: associative_inference

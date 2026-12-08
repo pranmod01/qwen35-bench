@@ -7,7 +7,9 @@ One figure per view, each a grid of task (rows) x list size (columns):
   surfaces.png   recovery for the coarse surfaces (all, M, conv, K/V), both directions
   layers.png     recovery by layer for K/V (full-attention layers), M (DeltaNet layers) and the residual at the probe;
                  the line is the mean over trials and the band the per-trial 25th-75th percentile (recovery and ld)
-  layers_trials.png  every trial's residual-at-probe recovery curve behind the mean (recovery only)
+  layers_trials.png  every trial's residual-at-probe recovery curve behind the mean (recovery only), colored by which
+                     of the trial's two unpatched runs the model answered right: green both, orange the clean run
+                     only, red the corrupted run only, grey neither
   layers_steps.png   each trial's change in that recovery into each layer (recovery only)
   heads.png      recovery by (full-attention layer, head)
   study_span.png        recovery by layer for the residual patched over the study-list item, over every prefix
@@ -48,6 +50,14 @@ LAYER_SERIES = [("KV_by_layer", "K/V (full attention)", "#2a78d6", "o"),
                 ("residual_at_probe", "residual at probe", "#8c8c8c", "^")]
 
 
+# Per-trial curves in layers_trials, by which of the trial's two unpatched runs the model answered right.
+# (clean run right, corrupted run right) -> outcome; outcome -> (trial color, mean color, label).
+# both + clean_only is the clean run's accuracy, the number the benchmark reports.
+OUTCOMES = {(True, True): "both", (True, False): "clean_only", (False, True): "corrupt_only", (False, False): "neither"}
+OUTCOME_STYLE = {"both": ("#2e9e4f", "#14602b", "both runs right"),
+                 "clean_only": ("#e8912d", "#a35a05", "clean right, corrupted wrong"),
+                 "corrupt_only": ("#d1453b", "#8f1d15", "clean wrong, corrupted right"),
+                 "neither": ("#8c8c8c", "#444444", "both runs wrong")}
 SPAN_STYLE = {"item": ("#2a78d6", "o", "item span"), "after": ("#c96a1e", "s", "everything after the item")}
 RESET_STYLE = {"": ("-", "as is"), "/reset_M": ("--", "DeltaNet M + conv reset"), "/reset_KV": (":", "K/V reset")}
 
@@ -216,15 +226,18 @@ def plot_layers(cells, out, direction="clean_to_corrupt", metric="recovery"):
 
 
 def trial_curves(cell, direction, surface):
-    """(layers, [trial x layer] recovery array) for one by-layer surface, trials with no clean-corrupted gap dropped."""
+    """(layers, [trial x layer] recovery array, per-trial outcome) for one by-layer surface, trials with no
+    clean-corrupted gap dropped. The outcome (a key of OUTCOME_STYLE) says which of the trial's two unpatched runs the
+    model answered right: clean LD > 0 and corrupted LD < 0."""
     units = sorted(cell["trials"][0]["patched"][direction][surface], key=lambda u: int(u[1:]))
     base_key, source_key = BASE_SOURCE[direction]
-    curves = []
+    curves, outcome = [], []
     for t in cell["trials"]:
         base, source = t[f"ld_{base_key}"], t[f"ld_{source_key}"]
         if abs(source - base) > 1e-6:
             curves.append([(t["patched"][direction][surface][u] - base) / (source - base) for u in units])
-    return [int(u[1:]) for u in units], np.array(curves)
+            outcome.append(OUTCOMES[(t["ld_clean"] > 0, t["ld_corrupt"] < 0)])
+    return [int(u[1:]) for u in units], np.array(curves), np.array(outcome)
 
 
 def plot_layer_trials(cells, out, direction="clean_to_corrupt", surface="residual_at_probe"):
@@ -244,11 +257,19 @@ def plot_layer_trials(cells, out, direction="clean_to_corrupt", surface="residua
                 continue
             n = sizes[task][j]
             cell = cells[(task, n)]
-            layers, curves = trial_curves(cell, direction, surface)
+            layers, curves, outcome = trial_curves(cell, direction, surface)
             mark_full_layers(axt, cell)
-            for k, c in enumerate(curves):
-                axt.plot(layers, c, color="#8c8c8c", alpha=0.3, linewidth=0.7, label="one trial" if k == 0 else None)
+            # "both" last, so the trials whose answer followed the item are not buried where most did not.
+            for name in reversed(list(OUTCOME_STYLE)):
+                color, _, label = OUTCOME_STYLE[name]
+                for k, c in enumerate(curves[outcome == name]):
+                    axt.plot(layers, c, color=color, alpha=0.75 if name == "both" else 0.35,
+                             linewidth=1.0 if name == "both" else 0.7, label=f"trial, {label}" if k == 0 else None)
             axt.plot(layers, curves.mean(0), color="#222222", linewidth=1.8, label="mean over trials")
+            for name, (_, dark, label) in OUTCOME_STYLE.items():   # each outcome's own mean, given enough trials
+                if (outcome == name).sum() >= 3:
+                    axt.plot(layers, curves[outcome == name].mean(0), color=dark, linewidth=1.4, linestyle="--",
+                             label=f"mean, {label}")
             axt.set_ylim(-0.5, 1.5)
             # Step into each layer: its recovery minus the previous layer's (layer 0 against the unpatched run, 0).
             steps = np.diff(np.concatenate([np.zeros((len(curves), 1)), curves], axis=1), axis=1)
@@ -261,6 +282,10 @@ def plot_layer_trials(cells, out, direction="clean_to_corrupt", surface="residua
                 ax.axhline(0, color="#888888", linewidth=0.8)
                 style(ax)
                 ax.set_title(f"{TASK_LABELS[task]}, n = {n} ({len(curves)} trials)", fontsize=9)
+            counts = ", ".join(f"{(outcome == name).sum()} {name.replace('_', ' ')}" for name in OUTCOME_STYLE
+                               if (outcome == name).any())
+            clean_acc = np.isin(outcome, ("both", "clean_only")).mean()
+            axt.set_title(f"{TASK_LABELS[task]}, n = {n}, clean accuracy {clean_acc:.2f}\n{counts}", fontsize=8.5)
             if j == 0:
                 axt.set_ylabel("recovery", fontsize=9)
                 axs.set_ylabel("change in recovery", fontsize=9)
@@ -273,10 +298,19 @@ def plot_layer_trials(cells, out, direction="clean_to_corrupt", surface="residua
                        f"{DIRECTION_STYLE[direction][1]} (dot = trial, bar = mean)"}
     for name, (fig, axes) in figs.items():
         if name == "trials":
-            handles, labels = legend_from(axes)
-            fig.legend(handles, labels, loc="lower center", ncol=2, fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
+            # Not legend_from: a panel may hold only one outcome, and the legend needs both.
+            by_label = {l: h for row in axes for ax in row for h, l in zip(*ax.get_legend_handles_labels())}
+            order = ([f"trial, {v[2]}" for v in OUTCOME_STYLE.values()] + ["mean over trials"]
+                     + [f"mean, {v[2]}" for v in OUTCOME_STYLE.values()])
+            labels = [l for l in order if l in by_label]
+            handles = [by_label[l] for l in labels]
+            fig.legend(handles, labels, loc="lower center", ncol=5, fontsize=8, frameon=False, bbox_to_anchor=(0.5, -0.01))
         fig.suptitle(titles[name], fontsize=10)
-        fig.tight_layout(rect=(0, 0.05, 1, 0.96))
+        bottom = 0.05
+        if name == "trials":   # the legend takes two rows: add a fixed 0.5 in for it, so the panels keep their height
+            fig.set_figheight(fig.get_figheight() + 0.5)
+            bottom = 0.5 / fig.get_figheight()
+        fig.tight_layout(rect=(0, bottom, 1, 0.96))
         fig.savefig(out / f"layers_{name}{DIRECTION_SUFFIX[direction]}.png", dpi=160)
         plt.close(fig)
 

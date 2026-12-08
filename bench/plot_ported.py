@@ -2,7 +2,8 @@
 """Figures for the three ported tasks: MST, color memory and the associative-inference layout A/B.
 
 Usage: python -m bench.plot_ported [--mst-color results/qwen35_0.8b ...] [--assoc results/assoc_inf_ab]
-                                   [--reasoned results/assoc_inf_reasoned] [--out plots/ported]
+                                   [--reasoned results/assoc_inf_reasoned] [--final results/assoc_inf_final]
+                                   [--out plots/ported]
 
   mst_accuracy.png              three-way old/similar/new accuracy vs study length, chance 1/3
   mst_ldi.png                   lure discrimination index, p(similar | lure) - p(similar | foil), chance 0
@@ -18,6 +19,9 @@ Usage: python -m bench.plot_ported [--mst-color results/qwen35_0.8b ...] [--asso
   assoc_inf_reasoned.png        standard scoring vs reason-then-choose (results/assoc_inf_reasoned: the 2B/4B
                                 reply freely for up to 512 tokens and the forced choice is read with that reply
                                 in context; same episodes, seed 0), pooled the same way, at 2 and 5 chains
+  assoc_inf_runpod_27b.png      the RunPod 27B list-size sweep as imported into results/assoc_inf_final (top-level
+                                `imported` key; layout cue_turn, seed 0): a row per pair type, a column per probe.
+                                The cells run from this repo are drawn by bench.plot_assoc into plots/baseline
 
 Seeds pool into one cell, as in bench.summarize. Model colors and axes come from bench.plot so these figures
 read like the main ones; the probe colors are the first three categorical slots of the dataviz reference palette
@@ -52,8 +56,10 @@ SCORING = [("standard", "Standard: choice read after a 100-token reply", "#2a78d
            ("reasoned", "Reason-then-choose: choice read after a 512-token reply", "#eb6834", "s", "--")]
 
 
-def load_cells(run_dirs, task):
-    """{(model, condition-without-n_trials): [trials pooled over seeds]}."""
+def load_cells(run_dirs, task, split_imported=False):
+    """{(model, condition-without-n_trials): [trials pooled over seeds]}. With split_imported, cells copied in by
+    scripts/import_runpod_assoc.py (top-level `imported` key) get condition["source"] = "runpod", the rest "local",
+    so the two never pool."""
     cells = defaultdict(list)
     for d in run_dirs:
         for path in sorted(Path(d, task).glob("*.json")):
@@ -61,6 +67,8 @@ def load_cells(run_dirs, task):
             if r.get("error") or r.get("skipped"):
                 continue
             cond = {k: v for k, v in r["run"]["condition"].items() if k != "n_trials"}
+            if split_imported:
+                cond["source"] = "runpod" if r.get("imported") else "local"
             cells[(r["run"]["model"]["name"], json.dumps(cond, sort_keys=True))].extend(r["trials"])
     return [(model, json.loads(cond), trials) for (model, cond), trials in cells.items()]
 
@@ -225,6 +233,49 @@ def assoc_by_model_figure(cells, out_path):
                 out_path, bottom=0.1)
 
 
+DATASET_LABELS = {"Brady2008": "Brady", "things": "THINGS 256 px"}
+
+
+def assoc_models_figure(cells, out_path, title):
+    """A row per dataset x pair type, a column per probe, one line per model size, x = chains studied. Used here for
+    the imported RunPod sweep and by bench.plot_assoc for the cells run from this repo."""
+    rows = sorted({(c["dataset"], c["pair_type"]) for _, c, _ in cells})
+    probes = [p for p in PROBE_TITLES if any(c[1]["probe"] == p for c in cells)]
+    fig, axes = plt.subplots(len(rows), len(probes), figsize=(5.6 * len(probes), 4.6 * len(rows)),
+                             sharey=True, squeeze=False)
+    for i, (dataset, pair_type) in enumerate(rows):
+        row_cells = [c for c in cells if c[1]["dataset"] == dataset and c[1]["pair_type"] == pair_type]
+        chains = sorted({c["n_chains"] for _, c, _ in row_cells})
+        for j, probe in enumerate(probes):
+            ax = axes[i][j]
+            for model, label, color, marker in MODELS:
+                pts = pooled(row_cells, model=model, probe=probe)
+                if pts:
+                    series(ax, pts, color, marker, "-", label, panel=True)
+                    counts = {c["n_chains"]: len(t) for m, c, t in row_cells if base_model(m) == model and c["probe"] == probe}
+                    print(f"  {dataset} {pair_type} {probe} {model}: " + " ".join(f"{n}:{counts[n]}" for n in sorted(counts)))
+            ax.axhline(y=50, color="gray", linestyle="--", alpha=0.5, linewidth=1, label="Chance", zorder=0)
+            chains_axis(ax, chains)
+            ax.tick_params(axis="x", labelrotation=45)
+            ax.set_title(PROBE_TITLES[probe] if i == 0 else "")
+            if i == len(rows) - 1:
+                ax.set_xlabel("Chains studied")
+            if j == 0:
+                ax.set_ylabel(f"{DATASET_LABELS.get(dataset, dataset)}, {pair_type} pairs\nAccuracy (%)")
+    handles = {}
+    for ax in axes.flat:                      # a model may be missing from the first panel while runs are in flight
+        for h, l in zip(*ax.get_legend_handles_labels()):
+            handles.setdefault(l, h)
+    order = [l for _, l, *_ in MODELS if l in handles] + [l for l in handles if l == "Chance"]
+    fig.legend([handles[l] for l in order], order, loc="lower center", ncol=len(order), framealpha=0.9,
+               bbox_to_anchor=(0.5, -0.01))
+    fig.suptitle(title)
+    fig.tight_layout(rect=(0, 0.1 if len(rows) == 1 else 0.05, 1, 1))
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"saved {out_path}")
+
+
 def assoc_reasoned_figure(standard, reasoned, out_path):
     """Standard vs reason-then-choose, the thinking-figure layout: a column per probe, a row per model."""
     chains = sorted({c["n_chains"] for _, c, _ in reasoned})
@@ -258,6 +309,7 @@ def main():
     parser.add_argument("--mst-color", nargs="+", default=[f"results/qwen35_{m}" for m in ("0.8b", "2b", "4b", "9b", "27b")])
     parser.add_argument("--assoc", nargs="+", default=["results/assoc_inf_ab"])
     parser.add_argument("--reasoned", nargs="+", default=["results/assoc_inf_reasoned"])
+    parser.add_argument("--final", nargs="+", default=["results/assoc_inf_final"])
     parser.add_argument("--out", default="plots/ported")
     args = parser.parse_args()
     out = Path(args.out)
@@ -287,6 +339,10 @@ def main():
     reasoned = load_cells(args.reasoned, "associative_inference")
     if reasoned:
         assoc_reasoned_figure(assoc, reasoned, out / "assoc_inf_reasoned.png")
+    final = [c for c in load_cells(args.final, "associative_inference", split_imported=True) if c[1]["source"] == "runpod"]
+    if final:
+        assoc_models_figure(final, out / "assoc_inf_runpod_27b.png",
+                            "Associative inference, RunPod 27B list-size sweep (cue in its own turn, seed 0)")
 
 
 if __name__ == "__main__":

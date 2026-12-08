@@ -11,6 +11,9 @@ set -euo pipefail
 : "${CUDA_VISIBLE_DEVICES:?set CUDA_VISIBLE_DEVICES to the cards this run may use}"
 source scripts/env.sh
 export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"
+# Without Slurm's CPU limit torch starts a thread per core (256 on hippo) and several jobs thrash: one 0.8B cell took
+# 323 s against 19.5 s at 8 threads, with identical outputs (2026-12-05).
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-8}"
 mkdir -p logs
 LOG="logs/local_$(date +%Y%m%d_%H%M%S)_$$"
 echo "logging to $LOG.out / $LOG.err"

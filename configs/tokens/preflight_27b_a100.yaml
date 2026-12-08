@@ -1,0 +1,44 @@
+# 27B token preflight on four A100 80 GB (hippo, 2026-12-05): one trial of the two L1 cells left, n=60,000. Same
+# run_name as configs/tokens/preflight_27b.yaml.
+#
+#     ZROOT=/local/zemel/pm3361 CUDA_VISIBLE_DEVICES=0,1,2,3 scripts/run_local.sh configs/tokens/preflight_27b_a100.yaml
+
+run_name: tokens_preflight
+output_dir: results
+seeds:
+- 0
+models:
+- name: qwen3.5-27b
+  model_id: Qwen/Qwen3.5-27B
+  max_new_tokens: 100
+  device_map: auto
+  max_memory: {0: 8GiB, 1: 20GiB, 2: 20GiB, 3: 20GiB}   # 4 x A100 80 GB; card 0 also carries the vision encoder and hidden states
+tasks:
+- task: afc_recognition
+  prompts:
+  - original
+  datasets:
+  - tokens
+  foil_types:
+  - novel
+  single_foil: true
+  token_pools:
+  - clean
+  item_lengths:
+  - 1
+  n_images:
+  - 60000
+  n_trials: 1
+- task: serial_order
+  prompts:
+  - original
+  datasets:
+  - tokens
+  counterbalance: true
+  token_pools:
+  - clean
+  item_lengths:
+  - 1
+  n_images:
+  - 60000
+  n_trials: 1
